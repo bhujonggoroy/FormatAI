@@ -102,9 +102,10 @@ TASKS:
     s = s.replace(/^(?:Exam(?:ination)?\s*Year\s*:?\s*|Year\s*:?\s*)(\d{4})/gim, "## Examination Year: $1\n\n");
     s = s.replace(/^(\d{4})\s*[-–]\s*(Final|Midterm|In-course|Annual)\s*(?:Exam(?:ination)?)?/gim, "## $1 $2 Examination\n\n");
 
-    // 2. Normalize Question prefixes: Q1. -> ### Question 1
-    s = s.replace(/^Q(\d+)\.?\s*/gim, "### Question $1\n\n");
-    s = s.replace(/^Question\s*(\d+):?\s*/gim, "### Question $1\n\n");
+    // 2. Normalize Question prefixes: Q1. / Q1) / Q 1. / Question 1. / Question 1: / প্রশ্ন ১. -> ### Question 1
+    const toAsciiDigits = (s: string) => s.replace(/[০-৯]/g, (d) => "০১২৩৪৫৬৭৮৯".indexOf(d).toString());
+    s = s.replace(/^Q\.?\s*([0-9০-৯]+)(?:\s*[\.\:\)]|\s*(?=$|\s|\())\s*/gim, (_, n) => `### Question ${toAsciiDigits(n)}\n\n`);
+    s = s.replace(/^(?:Question|প্রশ্ন(?:\s*নং)?)\s*([0-9০-৯]+)(?:\s*[\.\:\)]|\s*(?=$|\s|\())\s*/gim, (_, n) => `### Question ${toAsciiDigits(n)}\n\n`);
 
     // 3. Sub-questions: a) / (a) -> **(a)**
     s = s.replace(/(?:^|\n)\s*(?:\(?([a-hA-H])\)|([a-hA-H])\.)\s+/g, "\n\n**($1$2)** ");
@@ -112,9 +113,15 @@ TASKS:
     // 4. Roman numerals: i) / (i) -> **(i)**
     s = s.replace(/(?:^|\n)\s*(?:\(?([ivxIVX]+)\)|([ivxIVX]+)\.)\s+/g, "\n\n**($1$2)** ");
 
-    // 5. Standardize marks notation: (5 marks) -> [5 Marks]
-    s = s.replace(/\((\d+)\s*marks?\)/gi, "[$1 Marks]");
-    s = s.replace(/\((\d+)\s*pts?\)/gi, "[$1 Marks]");
+    // 5. Standardize marks notation: (5 marks), (৫ নম্বর), [৫ নম্বর] -> [5 Marks]
+    s = s.replace(
+      /\(([0-9০-৯]+(?:\s*[\+\-]\s*[0-9০-৯]+)*(?:\s*=\s*[0-9০-৯]+)?)\s*(?:marks?|pts?|নম্বর)\)/gi,
+      (_, val) => `[${toAsciiDigits(val.trim())} Marks]`
+    );
+    s = s.replace(
+      /\[([0-9০-৯]+(?:\s*[\+\-]\s*[0-9০-৯]+)*(?:\s*=\s*[0-9০-৯]+)?)\s*(?:marks?|pts?|নম্বর)\]/gi,
+      (_, val) => `[${toAsciiDigits(val.trim())} Marks]`
+    );
 
     // 6. Standardize side-notes and repeated question notes
     // Anchored to line start and limited to the same line => idempotent (running twice never adds extra **)

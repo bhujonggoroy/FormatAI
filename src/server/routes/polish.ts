@@ -40,6 +40,8 @@ polishRouter.post("/api/polish", async (req, res) => {
       error_category: result.errorCategory || null,
       fallback_count: result.fallbackCount,
       fallback_chain: result.fallbackChain,
+      engine_used: result.engineUsed,
+      ai_skipped_reason: result.aiSkippedReason,
     });
   } catch (err: any) {
     console.error("Polish endpoint error:", err);

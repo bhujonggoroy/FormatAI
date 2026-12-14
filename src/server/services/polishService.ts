@@ -12,6 +12,7 @@ import {
   type AIErrorCategory,
 } from "../../utils/aiValidation.ts";
 import { classifyErrorDetails } from "../../utils/aiStatusClassifier.ts";
+import { resolveAIEngineMode, type AISkippedReason } from "../ai/types.ts";
 
 export interface PolishNotesResult {
   polishedMarkdown: string;
@@ -29,6 +30,8 @@ export interface PolishNotesResult {
   errorCategory?: AIErrorCategory;
   fallbackCount: number;
   fallbackChain: any[];
+  engineUsed: "formatai" | "ai";
+  aiSkippedReason: AISkippedReason | null;
 }
 
 /**
@@ -47,13 +50,9 @@ export async function polishTextWithMultiProviderAI(
 ): Promise<PolishNotesResult> {
   const originalText = (textToPolish || "").trim();
 
-  // 1. Direct No AI / Local check
-  if (
-    aiConfig?.activeProviderId === "formatai" ||
-    aiConfig?.activeProviderId === "local" ||
-    (aiConfig as any)?.mode === "no_ai" ||
-    (aiConfig as any)?.mode === "formatai"
-  ) {
+  // 1. Direct No AI / Local / formatai_only check
+  const engineMode = resolveAIEngineMode(aiConfig);
+  if (engineMode === "formatai_only") {
     return {
       polishedMarkdown: originalText,
       originalMarkdown: originalText,
@@ -68,6 +67,8 @@ export async function polishTextWithMultiProviderAI(
       discardedAiOutput: false,
       fallbackCount: 0,
       fallbackChain: [],
+      engineUsed: "formatai",
+      aiSkippedReason: "mode_formatai_only",
     };
   }
 
@@ -133,6 +134,7 @@ OUTPUT FORMAT:
     let hadChunkFailure = false;
     let chunkFailureReason: string | undefined;
     let chunkErrorCategory: AIErrorCategory | undefined;
+    let chunkSkippedReason: AISkippedReason | null = null;
     let lastProviderId = "unknown";
     let lastProviderName = "AI Provider";
     let lastModel = "default";
@@ -157,6 +159,7 @@ OUTPUT FORMAT: Return raw polished Markdown directly with NO conversational fill
       let failed = false;
       let failureReason: string | undefined;
       let errorCategory: AIErrorCategory | undefined;
+      let skippedReason: AISkippedReason | null = null;
       let isRateLimited = false;
       let providerId = "unknown";
       let providerName = "AI Provider";
@@ -165,7 +168,7 @@ OUTPUT FORMAT: Return raw polished Markdown directly with NO conversational fill
       let fallbacks = 0;
 
       try {
-        const chunkAiRes = await aiRequestManager.executeRequestScoped(
+        const chunkAiResult = await aiRequestManager.executeStructuredScoped(
           {
             prompt: chunkPrompt,
             systemPrompt: combinedSystemPrompt,
@@ -176,51 +179,68 @@ OUTPUT FORMAT: Return raw polished Markdown directly with NO conversational fill
           userProviders
         );
 
-        providerId = chunkAiRes.providerId;
-        providerName = chunkAiRes.providerName;
-        model = chunkAiRes.model;
-        if (chunkAiRes.fallbackChain) chain = chunkAiRes.fallbackChain;
-        fallbacks = Math.max(0, chunkAiRes.fallbackChain.length - 1);
+        if (!chunkAiResult.success || !chunkAiResult.response) {
+          failed = true;
+          failureReason = chunkAiResult.errorMessage || "Chunk AI call failed";
+          errorCategory = classifyErrorDetails(failureReason).errorCategory;
+          chunkCandidateText = chunk.rawText;
+          chain = chunkAiResult.fallbackChain || [];
+          skippedReason = chunkAiResult.aiSkippedReason || "all_failed";
+        } else {
+          const chunkAiRes = chunkAiResult.response;
+          providerId = chunkAiRes.providerId;
+          providerName = chunkAiRes.providerName;
+          model = chunkAiRes.model;
+          if (chunkAiRes.fallbackChain) chain = chunkAiRes.fallbackChain;
+          fallbacks = Math.max(0, chunkAiRes.fallbackChain.length - 1);
 
-        let candidate = cleanAiText(chunkAiRes.text);
-        let validation = validateAIPolishOutput(candidate, chunk.rawText, chunk.rawText, chunk.expectedBlockIds);
+          let candidate = cleanAiText(chunkAiRes.text);
+          let validation = validateAIPolishOutput(candidate, chunk.rawText, chunk.rawText, chunk.expectedBlockIds);
 
-        if (!validation.isValid) {
-          console.warn(`[POLISH] Chunk ${chunk.chunkIndex + 1}/${chunk.totalChunks} failed validation. Retrying 1 repair pass...`);
-          try {
-            const retryFeedback = formatValidationFeedback(validation);
-            const retryRes = await aiRequestManager.executeRequestScoped(
-              {
-                prompt: `${chunkPrompt}\n\n---\n## CRITICAL REPAIR INSTRUCTION (RETRY 1 OF 1):\n${retryFeedback}`,
-                systemPrompt: combinedSystemPrompt,
-                temperature: 0.1,
-                capabilities: ["text", "math", "long_context"],
-              },
-              aiConfig,
-              userProviders
-            );
-            const retryCandidate = cleanAiText(retryRes.text);
-            const retryVal = validateAIPolishOutput(retryCandidate, chunk.rawText, chunk.rawText, chunk.expectedBlockIds);
+          if (!validation.isValid) {
+            console.warn(`[POLISH] Chunk ${chunk.chunkIndex + 1}/${chunk.totalChunks} failed validation. Retrying 1 repair pass...`);
+            try {
+              const retryFeedback = formatValidationFeedback(validation);
+              const retryResult = await aiRequestManager.executeStructuredScoped(
+                {
+                  prompt: `${chunkPrompt}\n\n---\n## CRITICAL REPAIR INSTRUCTION (RETRY 1 OF 1):\n${retryFeedback}`,
+                  systemPrompt: combinedSystemPrompt,
+                  temperature: 0.1,
+                  capabilities: ["text", "math", "long_context"],
+                },
+                aiConfig,
+                userProviders
+              );
+              if (retryResult.success && retryResult.response) {
+                const retryCandidate = cleanAiText(retryResult.response.text);
+                const retryVal = validateAIPolishOutput(retryCandidate, chunk.rawText, chunk.rawText, chunk.expectedBlockIds);
 
-            if (retryVal.isValid) {
-              candidate = retryCandidate;
-              validation = retryVal;
-            } else {
+                if (retryVal.isValid) {
+                  candidate = retryCandidate;
+                  validation = retryVal;
+                } else {
+                  failed = true;
+                  failureReason = retryVal.discardReason || "Section failed validation after repair retry.";
+                  errorCategory = retryVal.errorCategory || "truncated";
+                  candidate = chunk.rawText;
+                }
+              } else {
+                failed = true;
+                failureReason = retryResult.errorMessage || "Section retry failed.";
+                errorCategory = classifyErrorDetails(failureReason).errorCategory;
+                candidate = chunk.rawText;
+              }
+            } catch (retryErr: any) {
               failed = true;
-              failureReason = retryVal.discardReason || "Section failed validation after repair retry.";
-              errorCategory = retryVal.errorCategory || "truncated";
+              failureReason = retryErr.message;
+              errorCategory = classifyErrorDetails(retryErr.message).errorCategory;
+              if (errorCategory === "rate_limit") isRateLimited = true;
               candidate = chunk.rawText;
             }
-          } catch (retryErr: any) {
-            failed = true;
-            failureReason = retryErr.message;
-            errorCategory = classifyErrorDetails(retryErr.message).errorCategory;
-            if (errorCategory === "rate_limit") isRateLimited = true;
-            candidate = chunk.rawText;
           }
-        }
 
-        chunkCandidateText = validation.isValid ? candidate : chunk.rawText;
+          chunkCandidateText = validation.isValid ? candidate : chunk.rawText;
+        }
       } catch (chunkErr: any) {
         console.warn(`[POLISH] Chunk ${chunk.chunkIndex + 1} AI call failed, keeping original:`, chunkErr.message);
         failed = true;
@@ -239,6 +259,7 @@ OUTPUT FORMAT: Return raw polished Markdown directly with NO conversational fill
         failed,
         failureReason,
         errorCategory,
+        skippedReason,
         isRateLimited,
         providerId,
         providerName,
@@ -262,6 +283,7 @@ OUTPUT FORMAT: Return raw polished Markdown directly with NO conversational fill
           hadChunkFailure = true;
           if (res.failureReason) chunkFailureReason = res.failureReason;
           if (res.errorCategory) chunkErrorCategory = res.errorCategory;
+          if (res.skippedReason) chunkSkippedReason = res.skippedReason;
         }
         if (res.providerId !== "unknown") lastProviderId = res.providerId;
         if (res.providerName !== "AI Provider") lastProviderName = res.providerName;
@@ -294,6 +316,8 @@ OUTPUT FORMAT: Return raw polished Markdown directly with NO conversational fill
         errorCategory: chunkErrorCategory || fullDocValidation.errorCategory || "truncated",
         fallbackCount: totalFallbacks,
         fallbackChain: aggregatedChain,
+        engineUsed: "formatai",
+        aiSkippedReason: chunkSkippedReason || "all_failed",
       };
     }
 
@@ -312,6 +336,8 @@ OUTPUT FORMAT: Return raw polished Markdown directly with NO conversational fill
       errorCategory: undefined,
       fallbackCount: totalFallbacks,
       fallbackChain: aggregatedChain,
+      engineUsed: "ai",
+      aiSkippedReason: null,
     };
   }
 
@@ -325,7 +351,7 @@ DO NOT re-format, change layout, or alter equations, tables, headings, or lists.
 ${originalText}`;
 
   try {
-    const aiResponse = await aiRequestManager.executeRequestScoped(
+    const aiResult = await aiRequestManager.executeStructuredScoped(
       {
         prompt: polishPrompt,
         systemPrompt: combinedSystemPrompt,
@@ -336,6 +362,30 @@ ${originalText}`;
       userProviders
     );
 
+    if (!aiResult.success || !aiResult.response) {
+      const skippedReason = aiResult.aiSkippedReason || "all_failed";
+      return {
+        polishedMarkdown: originalText,
+        originalMarkdown: originalText,
+        hasChanges: false,
+        message: NO_IMPROVEMENT_MESSAGE,
+        providerId: "formatai",
+        providerName: "FormatAI Native Proofreader",
+        model: "safe-fallback",
+        validationFailed: true,
+        validationErrors: [aiResult.errorMessage || "AI polish service unavailable."],
+        validationScore: 100,
+        discardedAiOutput: true,
+        discardReason: aiResult.errorMessage || "AI service connection failed.",
+        errorCategory: classifyErrorDetails(aiResult.errorMessage || "").errorCategory,
+        fallbackCount: 0,
+        fallbackChain: aiResult.fallbackChain || [],
+        engineUsed: "formatai",
+        aiSkippedReason: skippedReason,
+      };
+    }
+
+    const aiResponse = aiResult.response;
     const candidate = cleanAiText(aiResponse.text);
     let validation = validateAIPolishOutput(candidate, originalText, originalText);
 
@@ -345,7 +395,7 @@ ${originalText}`;
         const retryFeedback = formatValidationFeedback(validation);
         const retryPrompt = `${polishPrompt}\n\n---\n## CRITICAL REPAIR INSTRUCTION (RETRY 1 OF 1):\n${retryFeedback}`;
 
-        const retryResponse = await aiRequestManager.executeRequestScoped(
+        const retryResult = await aiRequestManager.executeStructuredScoped(
           {
             prompt: retryPrompt,
             systemPrompt: combinedSystemPrompt,
@@ -356,29 +406,34 @@ ${originalText}`;
           userProviders
         );
 
-        const retryCandidate = cleanAiText(retryResponse.text);
-        const retryValidation = validateAIPolishOutput(retryCandidate, originalText, originalText);
+        if (retryResult.success && retryResult.response) {
+          const retryResponse = retryResult.response;
+          const retryCandidate = cleanAiText(retryResponse.text);
+          const retryValidation = validateAIPolishOutput(retryCandidate, originalText, originalText);
 
-        if (retryValidation.isValid) {
-          console.log("[POLISH] Repair retry succeeded!");
-          const diffResult = computeDocumentDiff(originalText, retryCandidate);
-          return {
-            polishedMarkdown: retryCandidate,
-            originalMarkdown: originalText,
-            hasChanges: diffResult.hasChanges,
-            message: diffResult.hasChanges ? diffResult.message : NO_IMPROVEMENT_MESSAGE,
-            providerId: retryResponse.providerId,
-            providerName: retryResponse.providerName,
-            model: retryResponse.model,
-            validationFailed: false,
-            validationErrors: [],
-            validationScore: retryValidation.score,
-            discardedAiOutput: false,
-            fallbackCount: Math.max(0, retryResponse.fallbackChain.length - 1),
-            fallbackChain: retryResponse.fallbackChain,
-          };
-        } else {
-          validation = retryValidation;
+          if (retryValidation.isValid) {
+            console.log("[POLISH] Repair retry succeeded!");
+            const diffResult = computeDocumentDiff(originalText, retryCandidate);
+            return {
+              polishedMarkdown: retryCandidate,
+              originalMarkdown: originalText,
+              hasChanges: diffResult.hasChanges,
+              message: diffResult.hasChanges ? diffResult.message : NO_IMPROVEMENT_MESSAGE,
+              providerId: retryResponse.providerId,
+              providerName: retryResponse.providerName,
+              model: retryResponse.model,
+              validationFailed: false,
+              validationErrors: [],
+              validationScore: retryValidation.score,
+              discardedAiOutput: false,
+              fallbackCount: Math.max(0, retryResponse.fallbackChain.length - 1),
+              fallbackChain: retryResponse.fallbackChain,
+              engineUsed: "ai",
+              aiSkippedReason: null,
+            };
+          } else {
+            validation = retryValidation;
+          }
         }
       } catch (retryErr: any) {
         console.warn("[POLISH] Error in retry:", retryErr.message);
@@ -401,6 +456,8 @@ ${originalText}`;
         errorCategory: validation.errorCategory || "malformed",
         fallbackCount: Math.max(0, aiResponse.fallbackChain.length - 1),
         fallbackChain: aiResponse.fallbackChain,
+        engineUsed: "formatai",
+        aiSkippedReason: "all_failed",
       };
     }
 
@@ -419,6 +476,8 @@ ${originalText}`;
       discardedAiOutput: false,
       fallbackCount: Math.max(0, aiResponse.fallbackChain.length - 1),
       fallbackChain: aiResponse.fallbackChain,
+      engineUsed: "ai",
+      aiSkippedReason: null,
     };
   } catch (err: any) {
     console.warn("[POLISH] AIRequestManager error, preserving original text:", err.message);
@@ -439,6 +498,8 @@ ${originalText}`;
       errorCategory: classified.errorCategory,
       fallbackCount: 0,
       fallbackChain: (err as any)?.fallbackChain || [],
+      engineUsed: "formatai",
+      aiSkippedReason: (err as any)?.aiSkippedReason || "all_failed",
     };
   }
 }

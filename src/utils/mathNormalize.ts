@@ -94,8 +94,15 @@ export function cleanNotebookLMTreeArtifacts(text: string): string {
       continue;
     }
 
+    if (!trimmed) {
+      if (result.length > 0 && result[result.length - 1] !== "") {
+        result.push("");
+      }
+      continue;
+    }
+
     // Filter out standalone vertical pipes or tree lines
-    if (!trimmed || trimmed === '|' || trimmed === '│') {
+    if (trimmed === '|' || trimmed === '│') {
       continue;
     }
 
@@ -125,6 +132,10 @@ export function cleanNotebookLMTreeArtifacts(text: string): string {
     }
 
     result.push(line);
+  }
+
+  while (result.length > 0 && result[result.length - 1] === "") {
+    result.pop();
   }
 
   return result.join('\n');
@@ -243,6 +254,61 @@ function wrapAllUnwrappedMathSafely(text: string): string {
   return s;
 }
 
+const QUESTION_LIKE_LINE_RE =
+  /^(?:#{1,4}\s*Question\b|\s*(?:Question|Q\.?|প্রশ্ন(?:\s*নং)?)\s*[0-9০-৯]+|\s*[0-9০-৯]+\s*[\.\:\)](?!\d)|\s*(?:\*\*)?\([a-hA-HivxIVX]+\)(?:\*\*)?\s+|\s*[a-hA-HivxIVX]+\)\s+)/i;
+
+const SECTION_HEADING_RESET_RE = /^#{1,3}\s+(?!Question\b)/i;
+
+/**
+ * Strips footnote/citation brackets such as [১৫], [২০, ২১], [৮০], [15] from prose,
+ * while preserving bracketed marks (e.g. [5], [১০], [3+2]) on question-like lines
+ * and within question blocks, as well as cube/nth root syntax like \sqrt[3]{x}.
+ */
+export function stripCitationBrackets(text: string): string {
+  if (!text) return text;
+  const lines = text.split("\n");
+  let inQuestionBlock = false;
+  let inDisplayMath = false;
+
+  return lines
+    .map((line) => {
+      const trimmed = line.trim();
+      if (trimmed.startsWith("$$")) {
+        if (!(trimmed.endsWith("$$") && trimmed.length >= 4)) {
+          inDisplayMath = !inDisplayMath;
+        }
+        return line;
+      }
+      if (inDisplayMath) return line;
+
+      if (SECTION_HEADING_RESET_RE.test(trimmed)) {
+        inQuestionBlock = false;
+        return line;
+      }
+
+      const isQuestionLine = QUESTION_LIKE_LINE_RE.test(trimmed);
+      if (isQuestionLine) {
+        inQuestionBlock = true;
+      }
+
+      const hasMarksKeyword = /\b(?:marks?|pts?)\b|নম্বর/i.test(trimmed);
+      if (isQuestionLine || hasMarksKeyword) {
+        return line;
+      }
+
+      if (inQuestionBlock) {
+        // Inside a question block, preserve single-value or sum mark brackets like [5], [১০], [3+2]
+        // while still stripping comma-separated citation lists like [20, 21].
+        return line.replace(/(?<!\\sqrt)\[([০-৯0-9,\s–+-]+)\]/g, (match, inner) => {
+          return inner.includes(",") ? "" : match;
+        });
+      }
+
+      return line.replace(/(?<!\\sqrt)\[[০-৯0-9,\s–-]+\]/g, "");
+    })
+    .join("\n");
+}
+
 /**
  * Standardizes pseudo-math strings into standard LaTeX.
  * First normalizes any bracketed equations (\[ ... \] or \( ... \)) into standard $$ or $,
@@ -252,8 +318,8 @@ export function standardizeMathToLatex(text: string): string {
   if (!text) return text;
   let s = text;
 
-  // 0. Strip footnote/citation brackets such as [১৫], [২০, ২১], [৮০], [15], etc.
-  s = s.replace(/\[[০-৯0-9,\s–-]+\]/g, '');
+  // 0. Strip footnote/citation brackets such as [১৫], [২০, ২১], [৮০], [15], etc., keeping marks on question lines.
+  s = stripCitationBrackets(s);
 
   // 1. Normalize bracketed display math: \[ ... \] or \\[ ... \\]
   s = s.replace(/(?:\\)+\[\s*([\s\S]*?)\s*(?:(?:\\)+(?:quad|qquad|,|;|!|\s|newline)\s*)*(?:\\)+\]/g, (match, math) => {

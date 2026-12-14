@@ -10,22 +10,23 @@ import {
   getProvider,
   listProviders,
 } from "../../providers/index.ts";
-import type {
-  AIErrorCode,
-  AIRequest,
-  AIResponse,
-  AIStructuredResult,
-  AISkippedReason,
-  ApiKeyItem,
-  ClientApiKeyItem,
-  ClientProviderConfig,
-  FallbackStep,
-  ManagerConfig,
-  ModelInfo,
-  NormalizedAIError,
-  ProviderConfig,
-  ProviderStats,
-  TestResult,
+import {
+  type AIErrorCode,
+  type AIRequest,
+  type AIResponse,
+  type AIStructuredResult,
+  type AISkippedReason,
+  type ApiKeyItem,
+  type ClientApiKeyItem,
+  type ClientProviderConfig,
+  type FallbackStep,
+  type ManagerConfig,
+  type ModelInfo,
+  type NormalizedAIError,
+  type ProviderConfig,
+  type ProviderStats,
+  type TestResult,
+  resolveAIEngineMode,
 } from "./types.ts";
 import { DEFAULT_MANAGER_CONFIG, getInitialProviders } from "./defaultConfig.ts";
 import { assertSafeEndpoint } from "./safeUrl.ts";
@@ -401,22 +402,13 @@ export class AIRequestManager {
 
   /**
    * Central AI Request Execution with strict request-scoped isolation.
-   *
-   * Pipeline steps:
-   * 1. resolveProvider()
-   * 2. resolveUserKey() (STRICTLY enabled === true)
-   * 3. resolveModel()
-   * 4. validateModel()
-   * 5. buildRequest()
-   * 6. sendRequest()
-   * 7. classifyResponse()
-   * 8. updateKeyStatus()
+   * Returns structured result (never throwing for unconfigured/turned-off providers or fallback exhaustion).
    */
-  public async executeRequestScoped(
+  public async executeStructuredScoped(
     request: AIRequest,
     scopedConfig?: Partial<ManagerConfig>,
     scopedProviders?: any[]
-  ): Promise<AIResponse> {
+  ): Promise<AIStructuredResult> {
     const overallStartTime = Date.now();
     const fallbackChain: FallbackStep[] = [];
     const requiredCapabilities = request.capabilities || ["text", "math"];
@@ -426,6 +418,17 @@ export class AIRequestManager {
       ...DEFAULT_MANAGER_CONFIG,
       ...(scopedConfig || {}),
     };
+
+    const engineMode = resolveAIEngineMode(scopedConfig || config);
+    if (engineMode === "formatai_only") {
+      return {
+        success: false,
+        engineUsed: "formatai",
+        aiSkippedReason: "mode_formatai_only",
+        fallbackChain: [],
+        errorMessage: "AI execution skipped: engine mode is set to FormatAI only.",
+      };
+    }
 
     // 2. Resolve candidate providers
     const templates = getInitialProviders();
@@ -476,9 +479,13 @@ export class AIRequestManager {
           candidateProviders.push(...others);
         }
       } else {
-        throw new Error(
-          `Selected provider '${manualProvider?.name || activePId}' is currently turned OFF. Please turn it ON in AI Settings or enable Automatic mode.`
-        );
+        return {
+          success: false,
+          engineUsed: "formatai",
+          aiSkippedReason: manualProvider ? "provider_off" : "no_provider",
+          fallbackChain: [],
+          errorMessage: `Selected provider '${manualProvider?.name || activePId}' is currently turned OFF. Please turn it ON in AI Settings or enable Automatic mode.`,
+        };
       }
     } else {
       candidateProviders = candidateProviders
@@ -497,9 +504,13 @@ export class AIRequestManager {
     });
 
     if (candidateProviders.length === 0) {
-      throw new Error(
-        "All enabled AI providers are currently unavailable. Please turn ON at least one provider and active API key in AI Settings."
-      );
+      return {
+        success: false,
+        engineUsed: "formatai",
+        aiSkippedReason: "no_provider",
+        fallbackChain: [],
+        errorMessage: "All enabled AI providers are currently unavailable. Please turn ON at least one provider and active API key in AI Settings.",
+      };
     }
 
     // 4. Iterate through candidate providers in priority sequence
@@ -762,15 +773,21 @@ export class AIRequestManager {
 
               providerHasSuccess = true;
               return {
-                text: result.text,
-                providerId: provider.id,
-                providerName: provider.name,
-                model: effectiveModel,
-                keyMasked: masked,
-                keyName: keyItem.name,
-                latencyMs: Date.now() - overallStartTime,
-                inputTokensEst: result.inputTokens,
-                outputTokensEst: result.outputTokens,
+                success: true,
+                response: {
+                  text: result.text,
+                  providerId: provider.id,
+                  providerName: provider.name,
+                  model: effectiveModel,
+                  keyMasked: masked,
+                  keyName: keyItem.name,
+                  latencyMs: Date.now() - overallStartTime,
+                  inputTokensEst: result.inputTokens,
+                  outputTokensEst: result.outputTokens,
+                  fallbackChain,
+                },
+                engineUsed: "ai",
+                aiSkippedReason: null,
                 fallbackChain,
               };
             } catch (err: any) {
@@ -884,15 +901,46 @@ export class AIRequestManager {
       fallbackChain.find((s) => s.providerId !== "cloudflare") ||
       fallbackChain[0];
 
-    const error = new Error(errorMessage);
-    (error as any).fallbackChain = fallbackChain;
-    (error as any).informativeStep = informativeStep;
-    (error as any).errorCategory = informativeStep?.status || "server_error";
+    const hasAnyTriedRequest = fallbackChain.some(
+      (s) => s.keyName !== "No Enabled Keys" && !s.errorMessage?.includes("no enabled API keys") && s.keyName !== "Endpoint Validation"
+    );
+    const aiSkippedReason: AISkippedReason = hasAnyTriedRequest ? "all_failed" : "no_api_key";
+
+    return {
+      success: false,
+      engineUsed: "formatai",
+      aiSkippedReason,
+      fallbackChain,
+      errorMessage,
+    };
+  }
+
+  public async executeRequestScoped(
+    request: AIRequest,
+    scopedConfig?: Partial<ManagerConfig>,
+    scopedProviders?: any[]
+  ): Promise<AIResponse> {
+    const res = await this.executeStructuredScoped(request, scopedConfig, scopedProviders);
+    if (res.success && res.response) {
+      return res.response;
+    }
+    const error: any = new Error(res.errorMessage || "All configured AI providers failed.");
+    error.fallbackChain = res.fallbackChain;
+    error.engineUsed = res.engineUsed;
+    error.aiSkippedReason = res.aiSkippedReason;
     throw error;
   }
 
   public async execute(request: AIRequest): Promise<AIResponse> {
     return this.executeRequestScoped(request);
+  }
+
+  public async executeStructured(
+    request: AIRequest,
+    scopedConfig?: Partial<ManagerConfig>,
+    scopedProviders?: any[]
+  ): Promise<AIStructuredResult> {
+    return this.executeStructuredScoped(request, scopedConfig, scopedProviders);
   }
 
   // Compatibility stubs

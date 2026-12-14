@@ -7,8 +7,9 @@ import fs from "node:fs";
 import http from "node:http";
 import JSZip from "jszip";
 import { SAMPLE_NOTES } from "../src/data/samples.ts";
-import { cleanClientSideNotebookLM } from "../src/utils/cleaner.ts";
+import { cleanClientSideNotebookLM, formatAcademicExamBankDocument } from "../src/utils/cleaner.ts";
 import { wrapBareMathEnvironments } from "../src/utils/mathBlocks.ts";
+import { standardizeMathToLatex, stripCitationBrackets } from "../src/utils/mathNormalize.ts";
 import { skillRegistry } from "../src/skills/registry.ts";
 import { buildDocxFromMarkdown } from "../src/server/docxService.ts";
 import {
@@ -23,6 +24,8 @@ import {
   countLegacyPreviewBlocks,
   countAstPreviewBlocks,
 } from "../src/components/astPreviewRenderer.tsx";
+import { aiRequestManager } from "../src/server/ai/AIRequestManager.ts";
+import { resolveAIEngineMode } from "../src/server/ai/types.ts";
 
 process.env.RATE_LIMIT_MAX = process.env.RATE_LIMIT_MAX || "20";
 process.env.AI_TOOL_RATE_LIMIT_MAX = process.env.AI_TOOL_RATE_LIMIT_MAX || "5";
@@ -295,6 +298,164 @@ check(
   "model-test burst does not block document routes"
 );
 
+// Engine mode regression tests
+let mockCallCount = 0;
+const testSpyProvider: any = {
+  id: "test_spy_provider",
+  name: "Test Spy Provider",
+  getModels: async () => ["test-model"],
+  test: async () => true,
+  generate: async () => {
+    mockCallCount++;
+    return { text: "Generated text", inputTokens: 10, outputTokens: 10 };
+  },
+  classifyError: () => "unknown",
+};
+aiRequestManager.registerCustomAdapter(testSpyProvider);
+
+// 1. formatai_only never calls a provider.
+const formataiOnlyRes = await fetch(`http://127.0.0.1:${port}/api/preview-clean`, {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({
+    text: "Sample test note for formatai_only",
+    aiConfig: { aiEngineMode: "formatai_only" },
+    userProviders: [
+      {
+        id: "test_spy_provider",
+        enabled: true,
+        selectedModel: "test-model",
+        apiKeys: [{ id: "k1", name: "Key 1", key: "test-key", enabled: true }],
+      },
+    ],
+  }),
+});
+const formataiOnlyBody = (await formataiOnlyRes.json()) as any;
+check(
+  formataiOnlyRes.status === 200 &&
+  mockCallCount === 0 &&
+  formataiOnlyBody.engine_used === "formatai" &&
+  formataiOnlyBody.ai_skipped_reason === "mode_formatai_only",
+  "formatai_only never calls a provider"
+);
+
+// 2. others_only with zero providers returns engine_used "formatai" and a non-null ai_skipped_reason, with no exception.
+const othersOnlyRes = await fetch(`http://127.0.0.1:${port}/api/preview-clean`, {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({
+    text: "Sample test note for others_only",
+    aiConfig: { aiEngineMode: "others_only" },
+    userProviders: [
+      {
+        id: "test_spy_provider",
+        enabled: false,
+        apiKeys: [],
+      },
+    ],
+  }),
+});
+const othersOnlyBody = (await othersOnlyRes.json()) as any;
+check(
+  othersOnlyRes.status === 200 &&
+  othersOnlyBody.engine_used === "formatai" &&
+  othersOnlyBody.ai_skipped_reason !== null,
+  "others_only with zero providers returns engine_used \"formatai\" and a non-null ai_skipped_reason, with no exception"
+);
+
+// 3. formatai_and_others with all providers failing returns FormatAI result.
+const failingProvider: any = {
+  id: "test_failing_provider",
+  name: "Test Failing Provider",
+  getModels: async () => ["failing-model"],
+  test: async () => true,
+  generate: async () => {
+    throw new Error("Provider simulated failure");
+  },
+  classifyError: () => "server_error",
+};
+aiRequestManager.registerCustomAdapter(failingProvider);
+
+const allFailingRes = await fetch(`http://127.0.0.1:${port}/api/preview-clean`, {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({
+    text: "# Test Heading\n\nSome math $x = 1$.",
+    aiConfig: { aiEngineMode: "formatai_and_others" },
+    userProviders: [
+      {
+        id: "test_failing_provider",
+        enabled: true,
+        selectedModel: "failing-model",
+        apiKeys: [{ id: "k1", name: "Key 1", key: "fail-key", enabled: true }],
+      },
+    ],
+  }),
+});
+const allFailingBody = (await allFailingRes.json()) as any;
+check(
+  allFailingRes.status === 200 &&
+  allFailingBody.engine_used === "formatai" &&
+  allFailingBody.ai_skipped_reason === "all_failed" &&
+  typeof allFailingBody.cleaned_markdown === "string" &&
+  allFailingBody.cleaned_markdown.length > 0,
+  "formatai_and_others with all providers failing returns FormatAI result"
+);
+
+// 4. formatai_and_others with a working mock provider returns "ai".
+const workingMockProvider: any = {
+  id: "test_working_provider",
+  name: "Test Working Provider",
+  getModels: async () => ["working-model"],
+  test: async () => true,
+  generate: async (req: any) => {
+    const promptText = typeof req?.prompt === "string" ? req.prompt : "";
+    const baselineMatch = promptText.match(/## 1\. FORMATAI BASELINE DOCUMENT[\s\S]*?:([\s\S]*?)(?:---|\n## 2|$)/);
+    const textToReturn = baselineMatch && baselineMatch[1].trim() ? baselineMatch[1].trim() : "Simple test line.";
+    return { text: textToReturn, inputTokens: 10, outputTokens: 10 };
+  },
+  classifyError: () => "unknown",
+};
+aiRequestManager.registerCustomAdapter(workingMockProvider);
+
+const workingMockRes = await fetch(`http://127.0.0.1:${port}/api/preview-clean`, {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({
+    text: "Simple test line without any blocks.",
+    aiConfig: { aiEngineMode: "formatai_and_others" },
+    userProviders: [
+      {
+        id: "test_working_provider",
+        enabled: true,
+        selectedModel: "working-model",
+        apiKeys: [{ id: "k1", name: "Key 1", key: "work-key", enabled: true }],
+      },
+    ],
+  }),
+});
+const workingMockBody = (await workingMockRes.json()) as any;
+check(
+  workingMockRes.status === 200 &&
+  workingMockBody.engine_used === "ai" &&
+  workingMockBody.ai_skipped_reason === null,
+  "formatai_and_others with a working mock provider returns \"ai\""
+);
+
+// 5. legacy settings map correctly; unknown mode falls back to default.
+const legacyMapChecks =
+  resolveAIEngineMode({ activeProviderId: "formatai" }) === "formatai_only" &&
+  resolveAIEngineMode({ activeProviderId: "local" }) === "formatai_only" &&
+  resolveAIEngineMode({ mode: "no_ai" }) === "formatai_only" &&
+  resolveAIEngineMode({ mode: "formatai" }) === "formatai_only" &&
+  resolveAIEngineMode({ aiEngineMode: "unknown_bogus_mode" }) === "formatai_and_others" &&
+  resolveAIEngineMode({}) === "formatai_and_others" &&
+  resolveAIEngineMode(undefined) === "formatai_and_others" &&
+  resolveAIEngineMode({ aiEngineMode: "others_only" }) === "others_only" &&
+  resolveAIEngineMode({ aiEngineMode: "formatai_only" }) === "formatai_only" &&
+  resolveAIEngineMode({ aiEngineMode: "formatai_and_others" }) === "formatai_and_others";
+check(legacyMapChecks, "legacy settings map correctly; unknown mode falls back to default");
+
 // Route table snapshot verification
 function extractRoutes(app: any): string[] {
   const routes: string[] = [];
@@ -340,6 +501,106 @@ check(
 );
 
 server.close();
+
+// Exam-bank question header regression checks (leading ./)/: consumed, Bengali digits normalized)
+const expectedQ1 = "### Question 1\n\nFind $\\operatorname{rank}(A)$ [5 Marks]";
+const qHeaderCases: Array<[string, string]> = [
+  ["Q1.", "Q1. Find rank(A) [5]"],
+  ["Q1)", "Q1) Find rank(A) [5]"],
+  ["Q 1.", "Q 1. Find rank(A) [5]"],
+  ["Question 1.", "Question 1. Find rank(A) [5]"],
+  ["Question 1:", "Question 1: Find rank(A) [5]"],
+  ["Bengali প্রশ্ন ১.", "প্রশ্ন ১. Find rank(A) [5]"],
+];
+for (const [label, input] of qHeaderCases) {
+  const outExam = cleanClientSideNotebookLM(input, "exam_bank", ids);
+  const outAuto = cleanClientSideNotebookLM(input, "auto", ids);
+  const outDirect = formatAcademicExamBankDocument([input]).join("\n");
+  check(
+    outExam === expectedQ1 && outAuto === expectedQ1 && outDirect === expectedQ1,
+    `exam-bank question header [${label}] consumes delimiter cleanly`,
+    `got exam=${JSON.stringify(outExam)}, auto=${JSON.stringify(outAuto)}, direct=${JSON.stringify(outDirect)}`
+  );
+  check(
+    cleanClientSideNotebookLM(outExam, "exam_bank", ids) === outExam,
+    `exam-bank question header [${label}] is idempotent`
+  );
+}
+check(
+  cleanClientSideNotebookLM("প্রশ্ন ১২. Find rank(A) [5]", "exam_bank", ids) ===
+    "### Question 12\n\nFind $\\operatorname{rank}(A)$ [5 Marks]",
+  "exam-bank multi-digit Bengali question header (প্রশ্ন ১২.) maps to Question 12"
+);
+check(
+  cleanClientSideNotebookLM("1.5 is a constant", "exam_bank", ids) === "1.5 is a constant",
+  "exam-bank does not misparse decimal 1.5 as Question 1"
+);
+
+// Exam-bank marks normalization regression checks (ASCII & Bengali digits, নম্বর, pts, sums)
+const marksCases: Array<[string, string, string]> = [
+  ["Bengali [১০]", "Question 2: Prove it [১০]", "### Question 2\n\nProve it [10 Marks]"],
+  ["ASCII [5]", "Question 2: Prove it [5]", "### Question 2\n\nProve it [5 Marks]"],
+  ["ASCII [5 marks]", "Question 2: Prove it [5 marks]", "### Question 2\n\nProve it [5 Marks]"],
+  ["Bengali [৫ নম্বর]", "Question 2: Prove it [৫ নম্বর]", "### Question 2\n\nProve it [5 Marks]"],
+  ["Sum [3+2]", "Question 2: Prove it [3+2]", "### Question 2\n\nProve it [3+2 Marks]"],
+  ["Pts [5 pts]", "Question 2: Prove it [5 pts]", "### Question 2\n\nProve it [5 Marks]"],
+  ["Bengali parens (১০)", "Question 2: Prove it (১০)", "### Question 2\n\nProve it [10 Marks]"],
+  [
+    "Multi-line sub-questions with Bengali marks",
+    "Question 2:\n(a) Prove it [১০]\n(b) Derive $\\sqrt[3]{x}$ [৫ নম্বর]",
+    "### Question 2\n\n**(a)** Prove it [10 Marks]\n\n**(b)** Derive $\\sqrt[3]{x}$ [5 Marks]",
+  ],
+];
+for (const [label, input, expected] of marksCases) {
+  const outExam = cleanClientSideNotebookLM(input, "exam_bank", ids);
+  const outAuto = cleanClientSideNotebookLM(input, "auto", ids);
+  check(
+    outExam === expected && outAuto === expected,
+    `exam-bank marks [${label}] kept and normalized`,
+    `got exam=${JSON.stringify(outExam)}, auto=${JSON.stringify(outAuto)}`
+  );
+  check(
+    cleanClientSideNotebookLM(outExam, "exam_bank", ids) === outExam,
+    `exam-bank marks [${label}] is idempotent`
+  );
+}
+
+// stripCitationBrackets / standardizeMathToLatex keep marks on question-like lines while stripping prose citations
+check(
+  stripCitationBrackets("Question 2: Prove it [১০]") === "Question 2: Prove it [১০]" &&
+    standardizeMathToLatex("Question 2: Prove it [১০]") === "Question 2: Prove it [১০]",
+  "standardizeMathToLatex & stripCitationBrackets preserve [১০] on question-like lines"
+);
+check(
+  stripCitationBrackets("### Question 2\n\nProve it [১০]") === "### Question 2\n\nProve it [১০]",
+  "stripCitationBrackets preserves [১০] inside question blocks"
+);
+check(
+  stripCitationBrackets("See literature [15] and [২০, ২১].") === "See literature  and .",
+  "stripCitationBrackets still strips prose citation brackets"
+);
+
+// Blank line / paragraph break preservation in cleanClientSideNotebookLM ("auto" mode)
+const paraInput = "Title\n\nFirst paragraph.\n\nSecond paragraph.";
+check(
+  cleanClientSideNotebookLM(paraInput, "auto", ids) === paraInput,
+  "cleanClientSideNotebookLM preserves blank lines between paragraphs in auto mode"
+);
+check(
+  cleanClientSideNotebookLM("Intro\n\n- Item 1\n- Item 2\n\nOutro", "auto", ids) ===
+    "Intro\n\n- Item 1\n- Item 2\n\nOutro",
+  "cleanClientSideNotebookLM preserves blank lines around lists in auto mode"
+);
+check(
+  cleanClientSideNotebookLM("Intro\n\n| A | B |\n| --- | --- |\n| 1 | 2 |\n\nOutro", "auto", ids) ===
+    "Intro\n\n| A | B |\n| --- | --- |\n| 1 | 2 |\n\nOutro",
+  "cleanClientSideNotebookLM preserves blank lines around tables in auto mode"
+);
+check(
+  cleanClientSideNotebookLM("Intro\n\n$$\nx = 1\n$$\n\nOutro", "auto", ids) ===
+    "Intro\n\n$$\nx = 1\n$$\n\nOutro",
+  "cleanClientSideNotebookLM preserves blank lines around $$ blocks in auto mode"
+);
 
 console.log(failures === 0 ? "\nALL REGRESSION CHECKS PASSED" : `\n${failures} CHECK(S) FAILED`);
 process.exit(failures === 0 ? 0 : 1);

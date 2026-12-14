@@ -7,7 +7,7 @@
 import { executeSkillPipeline } from "../skills/pipeline.ts";
 import type { SkillMode } from "../skills/types.ts";
 import { wrapBareMathEnvironments } from "./mathBlocks.ts";
-import { cleanNotebookLMTreeArtifacts, standardizeMathToLatex } from "./mathNormalize.ts";
+import { cleanNotebookLMTreeArtifacts, standardizeMathToLatex, stripCitationBrackets } from "./mathNormalize.ts";
 
 export type FormatMode = "auto" | "study_guide" | "exam_bank";
 
@@ -100,10 +100,10 @@ export function cleanClientSideNotebookLM(
   s = s.replace(/\n\s*STT251:\s*Sampling Distributions\s*$/i, "");
 
   // If academic-manuscript skill is active, preserve formal citations ([1], [1-3]);
-  // otherwise strip transient footnote index numbers
+  // otherwise strip transient footnote index numbers (preserving marks on question lines)
   const isAcademicSkillActive = !enabledSkillIds || enabledSkillIds.includes("academic-manuscript");
-  if (!isAcademicSkillActive) {
-    s = s.replace(/\[[০-৯0-9,\s–-]+\]/g, "");
+  if (!isAcademicSkillActive && formatMode !== "exam_bank") {
+    s = stripCitationBrackets(s);
   }
 
   // 2. Pre-merge broken line-wraps within parentheses or mathematical fractions
@@ -170,7 +170,7 @@ export function cleanClientSideNotebookLM(
     formatMode === "exam_bank" ||
     (formatMode === "auto" &&
       !/^STT251 Sampling Distributions/i.test(s) &&
-      /(?:Question\s*\d+|Q\d+\.|\b20\d\d\s*(?:Final|Midterm|Exam)|\[\d+\s*Marks\]|Repeated\s*(?:question|in)|Side\s*note)/i.test(
+      /(?:Question\s*[0-9০-৯]+|\bQ\.?\s*[0-9০-৯]+\s*[\.\:\)]|প্রশ্ন\s*[0-9০-৯]+|\b20\d\d\s*(?:Final|Midterm|Exam)|\[[0-9০-৯]+\s*(?:Marks?|নম্বর)\]|Repeated\s*(?:question|in)|Side\s*note)/i.test(
         s
       ));
 
@@ -795,19 +795,19 @@ function normalizeLineMath(line: string): string {
   s = s.replace(/\b([Ss])\^2\b/g, (m) => putPh(`$${m}$`));
 
   // 9. Standard operators: \operatorname{rank}(A), \operatorname{Var}(X), \operatorname{Cov}(X, Y), \operatorname{mode}(X), \operatorname{M.D.}(X)
-  s = s.replace(/\b(?:\\operatorname\{rank\}|\\text\{rank\}|rank)\s*\(([A-Za-z0-9_]+)\)/g, (_, arg) =>
+  s = s.replace(/(?:\\operatorname\{rank\}|\\text\{rank\}|\brank)\s*\(([A-Za-z0-9_]+)\)/g, (_, arg) =>
     putPh(`$\\operatorname{rank}(${arg})$`)
   );
-  s = s.replace(/\b(?:\\operatorname\{Var\}|\\text\{Var\}|Var)\s*\(([A-Za-z0-9_\\^]+)\)/g, (_, arg) =>
+  s = s.replace(/(?:\\operatorname\{Var\}|\\text\{Var\}|\bVar)\s*\(([A-Za-z0-9_\\^]+)\)/g, (_, arg) =>
     putPh(`$\\operatorname{Var}(${arg})$`)
   );
-  s = s.replace(/\b(?:\\operatorname\{Cov\}|\\text\{Cov\}|Cov)\s*\(([^)]+)\)/g, (_, arg) =>
+  s = s.replace(/(?:\\operatorname\{Cov\}|\\text\{Cov\}|\bCov)\s*\(([^)]+)\)/g, (_, arg) =>
     putPh(`$\\operatorname{Cov}(${arg})$`)
   );
-  s = s.replace(/\b(?:\\operatorname\{mode\}|\\text\{mode\}|mode)\s*\(([A-Za-z0-9_]+)\)/gi, (_, arg) =>
+  s = s.replace(/(?:\\operatorname\{mode\}|\\text\{mode\}|\bmode)\s*\(([A-Za-z0-9_]+)\)/gi, (_, arg) =>
     putPh(`$\\operatorname{mode}(${arg})$`)
   );
-  s = s.replace(/\b(?:\\operatorname\{M\.D\.\}|\\text\{M\.D\.\}|M\.D\.|MD)\s*\(([A-Za-z0-9_]+)\)/gi, (_, arg) =>
+  s = s.replace(/(?:\\operatorname\{M\.D\.\}|\\text\{M\.D\.\}|\bM\.D\.|\bMD)\s*\(([A-Za-z0-9_]+)\)/gi, (_, arg) =>
     putPh(`$\\operatorname{M.D.}(${arg})$`)
   );
 
@@ -874,6 +874,46 @@ export function normalizeMatrixSyntax(text: string): string {
   );
 
   return s;
+}
+
+const BENGALI_DIGITS = "০১২৩৪৫৬৭৮৯";
+function toAsciiDigits(numStr: string): string {
+  return numStr.replace(/[০-৯]/g, (d) => BENGALI_DIGITS.indexOf(d).toString());
+}
+
+/**
+ * Normalizes exam marks into "[N Marks]" (converting Bengali digits [০-৯] to ASCII),
+ * supporting forms like "[5]", "[5 marks]", "[৫ নম্বর]", "[3+2]", "[5 pts]", "(4)", "(১০)".
+ * Preserves math delimiters so expressions like $\sqrt[3]{x}$ are never modified.
+ */
+function normalizeExamMarks(text: string): string {
+  if (!text) return text;
+  const mathPlaceholders: string[] = [];
+  let s = text.replace(
+    /(\$\$[\s\S]*?\$\$|(?:\\)+\[[\s\S]*?(?:\\)+\]|(?:\\)+\([\s\S]*?(?:\\)+\)|\$[^$\n]+\$|`[^`]+`)/g,
+    (match) => {
+      mathPlaceholders.push(match);
+      return `__MARKS_MATH_PH_${mathPlaceholders.length - 1}__`;
+    }
+  );
+
+  const numExpr = "[0-9০-৯]+(?:\\s*[\\+\\-]\\s*[0-9০-৯]+)*(?:\\s*=\\s*[0-9০-৯]+)?";
+  const unitPattern = "(?:marks?|pts?|নম্বর)";
+
+  s = s.replace(
+    new RegExp(`(?<!\\\\sqrt)\\[(${numExpr})\\s*(?:${unitPattern})?\\]`, "gi"),
+    (m, val) => (/[0-9০-৯]/.test(val) ? `[${toAsciiDigits(val.trim())} Marks]` : m)
+  );
+  s = s.replace(
+    new RegExp(`\\((${numExpr})\\s*${unitPattern}\\)`, "gi"),
+    (m, val) => (/[0-9০-৯]/.test(val) ? `[${toAsciiDigits(val.trim())} Marks]` : m)
+  );
+  s = s.replace(
+    new RegExp(`(^|\\s)\\((${numExpr})\\)`, "g"),
+    (m, lead, val) => (/[0-9০-৯]/.test(val) ? `${lead}[${toAsciiDigits(val.trim())} Marks]` : m)
+  );
+
+  return s.replace(/__MARKS_MATH_PH_(\d+)__/g, (_, id) => mathPlaceholders[parseInt(id, 10)] || "");
 }
 
 /**
@@ -1005,10 +1045,13 @@ export function formatAcademicExamBankDocument(lines: string[]): string[] {
     }
 
     // 6. Question headers:
-    // e.g. "Question 1.", "Q1.", "1. (a)...", "1.", "1(a)"
-    const qMatch = line.match(/^(?:###\s*|####\s*)?(?:(?:Question|Q\.?|Q)\s*(\d+)|(\d+)[\.\:])\s*(.*)$/i);
+    // e.g. "Question 1.", "Question 1:", "Q1.", "Q1)", "Q 1.", "প্রশ্ন ১.", "1. (a)...", "1."
+    const qMatch = line.match(
+      /^(?:###\s*|####\s*)?(?:(?:Question|Q\.?|প্রশ্ন(?:\s*নং)?)\s*([0-9০-৯]+)(?:\s*[\.\:\)]|\s*(?=$|\s|\())|([0-9০-৯]+)\s*[\.\:\)](?!\d))\s*(.*)$/i
+    );
     if (qMatch) {
-      const qNum = qMatch[1] || qMatch[2];
+      const rawQNum = qMatch[1] || qMatch[2];
+      const qNum = toAsciiDigits(rawQNum);
       const remainder = (qMatch[3] || "").trim();
 
       processed.push(`### Question ${qNum}`);
@@ -1017,15 +1060,8 @@ export function formatAcademicExamBankDocument(lines: string[]): string[] {
       if (remainder) {
         let formattedRemainder = remainder;
 
-        // Marks formatting: [4 Marks], [2 + 3 = 5 Marks]
-        formattedRemainder = formattedRemainder.replace(
-          /\((\d+(?:\s*[\+\-]\s*\d+)?)\s*(?:marks?|pts?)?\)/gi,
-          (m, val) => (/\d/.test(val) ? `[${val.trim()} Marks]` : m)
-        );
-        formattedRemainder = formattedRemainder.replace(
-          /\[(\d+(?:\s*[\+\-]\s*\d+)?)\s*(?:marks?|pts?)?\]/gi,
-          (m, val) => (/\d/.test(val) ? `[${val.trim()} Marks]` : m)
-        );
+        // Marks formatting: [4 Marks], [10 Marks], [3+2 Marks]
+        formattedRemainder = normalizeExamMarks(formattedRemainder);
 
         // Sub-question labels: (a), a., (i), i.
         formattedRemainder = formattedRemainder.replace(/(?:^|\s)\(?([a-hA-H])\)\s+/g, "\n\n**($1)** ");
@@ -1050,13 +1086,8 @@ export function formatAcademicExamBankDocument(lines: string[]): string[] {
     formattedLine = formattedLine.replace(/(?:^|\s)\(?([a-hA-H])\)\s+/g, "\n\n**($1)** ");
     formattedLine = formattedLine.replace(/(?:^|\s)\(?([ivxIVX]+)\)\s+/g, "\n\n**($1)** ");
 
-    // 8. Marks formatting: [4 Marks], [2 + 3 = 5 Marks]
-    formattedLine = formattedLine.replace(/\((\d+(?:\s*[\+\-]\s*\d+)?)\s*(?:marks?|pts?)?\)/gi, (m, val) =>
-      /\d/.test(val) ? `[${val.trim()} Marks]` : m
-    );
-    formattedLine = formattedLine.replace(/\[(\d+(?:\s*[\+\-]\s*\d+)?)\s*(?:marks?|pts?)?\]/gi, (m, val) =>
-      /\d/.test(val) ? `[${val.trim()} Marks]` : m
-    );
+    // 8. Marks formatting: [4 Marks], [10 Marks], [3+2 Marks]
+    formattedLine = normalizeExamMarks(formattedLine);
 
     // 9. Side-note & Repeated-question note standardization:
     formattedLine = standardizeNoteMarkers(formattedLine, "");
