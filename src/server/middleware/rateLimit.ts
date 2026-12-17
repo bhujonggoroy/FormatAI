@@ -12,7 +12,7 @@ export const AI_TOOL_PATHS = ["/api/ai/test", "/api/ai/test-all", "/api/ai/model
 // Document work: clean, polish and repair call paid AI providers.
 export const AI_WORK_PATHS = ["/api/polish", "/api/preview-clean", "/api/repair-block", "/api/repair-fragment"];
 // Exports: CPU work only, no AI cost.
-export const EXPORT_PATHS = ["/api/export", "/api/convert", "/convert", "/export"];
+export const EXPORT_PATHS = ["/api/v2/export", "/api/export", "/api/convert", "/convert", "/export"];
 
 const num = (v: string | undefined, d: number) => {
   const n = parseInt(v || "", 10);

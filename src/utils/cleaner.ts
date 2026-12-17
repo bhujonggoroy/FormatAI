@@ -77,6 +77,22 @@ export function cleanMathFormula(expr: string): string {
   return `$${s}$`;
 }
 
+export interface CleanOptions {
+  preserveText?: boolean;
+}
+
+const TERM_DEFINITION_LINE_RE =
+  /^(?:\*\*)?[A-Za-z][A-Za-z0-9\s'’()\\${}_^./-]{1,65}(?:\*\*)?:\s+\S/;
+
+function isTermDefinitionLine(line: string): boolean {
+  const t = line.trim();
+  if (!t) return false;
+  if (/^(?:#{1,6}\s|[-*•⁃◦▪▫–—]\s|\d+[\.\)]\s|>|\||```|\$\$|\\\[|https?:\/\/)/i.test(t)) {
+    return false;
+  }
+  return TERM_DEFINITION_LINE_RE.test(t);
+}
+
 /**
  * Main systematic note cleaner and academic formatter.
  */
@@ -84,25 +100,29 @@ export function cleanClientSideNotebookLM(
   textOrSample: string | { text: string },
   formatMode: FormatMode = "auto",
   enabledSkillIds?: string[],
-  skillMode?: SkillMode
+  skillMode?: SkillMode,
+  options?: CleanOptions
 ): string {
   const text = typeof textOrSample === "string" ? textOrSample : (textOrSample?.text ?? "");
   if (!text) return "";
+  const preserveText = Boolean(options?.preserveText);
 
   // 1. Execute Modular Skills Pipeline in priority order:
   // (1. Math -> 2. Scientific -> 3. Academic Manuscript -> 4. General Text)
   const skillResult = executeSkillPipeline(text, enabledSkillIds, skillMode);
   let s = skillResult.text;
 
-  // 0. Remove trailing copy-pasted user prompt artifacts or chat commands
-  s = s.replace(/Correct the formats only\s*\(Standard Format\)\.?/gi, "");
-  s = s.replace(/correct the latex codes\.?/gi, "");
-  s = s.replace(/\n\s*STT251:\s*Sampling Distributions\s*$/i, "");
+  // 0. Remove trailing copy-pasted user prompt artifacts or chat commands (legacy mode only)
+  if (!preserveText) {
+    s = s.replace(/Correct the formats only\s*\(Standard Format\)\.?/gi, "");
+    s = s.replace(/correct the latex codes\.?/gi, "");
+    s = s.replace(/\n\s*STT251:\s*Sampling Distributions\s*$/i, "");
+  }
 
   // If academic-manuscript skill is active, preserve formal citations ([1], [1-3]);
   // otherwise strip transient footnote index numbers (preserving marks on question lines)
   const isAcademicSkillActive = !enabledSkillIds || enabledSkillIds.includes("academic-manuscript");
-  if (!isAcademicSkillActive && formatMode !== "exam_bank") {
+  if (!preserveText && !isAcademicSkillActive && formatMode !== "exam_bank") {
     s = stripCitationBrackets(s);
   }
 
@@ -154,7 +174,11 @@ export function cleanClientSideNotebookLM(
     // c) Current line starts with continuation: }, ), \cdot, or lowercase continuation
     const endsWithContinuation = /[+\-=\\/({]$|\\cdot$|\\frac\{[^{}]*\}$/i.test(buffer);
     const startsWithContinuation = /^[)}\]]|^(?:proportion|increases|variances|approaches|improving|where|for|and|with)\b/i.test(line);
-    const isUnderflowDefinition = /^Parameter:|^Sampling Error:|^Student['’]s/i.test(buffer) && !/^\d+\.|\d+\.\d+|^#|^[A-Z][a-z]+:/i.test(line);
+    const isUnderflowDefinition =
+      (preserveText ? isTermDefinitionLine(buffer) : /^Parameter:|^Sampling Error:|^Student['’]s/i.test(buffer)) &&
+      !/^\d+\.|\d+\.\d+|^#/.test(line) &&
+      !isTermDefinitionLine(line) &&
+      !/^(?:SE|Z|E\[|Var|nP|n\(|P\s*=|p\s*=|\\bar\{x\}\s*=)/.test(line);
 
     if (hasUnclosedInlineParen || hasUnclosedDollar || endsWithContinuation || startsWithContinuation || isUnderflowDefinition) {
       buffer = buffer + " " + line;
@@ -187,7 +211,9 @@ export function cleanClientSideNotebookLM(
     const line = mergedLines[i].trim();
 
     if (!line) {
-      processed.push("");
+      if (!preserveText || (processed.length > 0 && processed[processed.length - 1] !== "")) {
+        processed.push("");
+      }
       i++;
       continue;
     }
@@ -252,8 +278,8 @@ export function cleanClientSideNotebookLM(
     }
 
     // --- SYSTEMATIC TABLE 1: Key Components / Glossary ---
-    // If line starts with "Population (N):" or similar definition pattern
-    if (/^(?:Population|Sample|Statistic|Parameter|Sampling Error)\s*(?:\([^)]+\))?:/i.test(line)) {
+    // If line starts with "Population (N):" or similar definition pattern (disabled when preserveText is true)
+    if (!preserveText && /^(?:Population|Sample|Statistic|Parameter|Sampling Error)\s*(?:\([^)]+\))?:/i.test(line)) {
       const defEntries: { term: string; def: string }[] = [];
       let nextIdx = i;
 
@@ -314,7 +340,7 @@ export function cleanClientSideNotebookLM(
     }
 
     // --- SYSTEMATIC TABLE 2: Standard Error Formula Table ---
-    if (/^Statistic$/i.test(line) && i + 1 < mergedLines.length && /^Standard Error Formula/i.test(mergedLines[i + 1].trim())) {
+    if (!preserveText && /^Statistic$/i.test(line) && i + 1 < mergedLines.length && /^Standard Error Formula/i.test(mergedLines[i + 1].trim())) {
       processed.push("| Statistic | Standard Error Formula for a Large or Infinite Population |");
       processed.push("| :--- | :--- |");
       processed.push("| Sample mean, $\\bar{x}$ | $SE(\\bar{x}) = \\frac{\\sigma}{\\sqrt{n}}$ |");
@@ -335,7 +361,7 @@ export function cleanClientSideNotebookLM(
     }
 
     // --- SECTION 1.4: Finite Population Correction equations ---
-    if (/^When the population size N is finite/i.test(line) || /^1\.4\s+Finite Population Correction/i.test(line)) {
+    if (!preserveText && (/^When the population size N is finite/i.test(line) || /^1\.4\s+Finite Population Correction/i.test(line))) {
       if (/^1\.4/i.test(line)) {
         processed.push("### 1.4 Finite Population Correction Factor");
         processed.push("");
@@ -379,7 +405,7 @@ export function cleanClientSideNotebookLM(
     }
 
     // --- SECTION 2.2: Formal CLT Definition ---
-    if (/^2\.2\s+Formal Definition/i.test(line) || /^If X is a random variable/i.test(line) || /^Let X be a random variable/i.test(line)) {
+    if (!preserveText && (/^2\.2\s+Formal Definition/i.test(line) || /^If X is a random variable/i.test(line) || /^Let X be a random variable/i.test(line))) {
       if (/^2\.2/i.test(line)) {
         processed.push("### 2.2 Formal Definition");
         processed.push("");
@@ -411,7 +437,7 @@ export function cleanClientSideNotebookLM(
     }
 
     // --- SECTION 2.3: Significance bullet points ---
-    if (/^2\.3\s+Significance/i.test(line) || /^Significance of the CLT/i.test(line)) {
+    if (!preserveText && (/^2\.3\s+Significance/i.test(line) || /^Significance of the CLT/i.test(line))) {
       processed.push("### 2.3 Significance of the CLT");
       processed.push("");
       processed.push("• It enables researchers to make inferences about a population mean even when the population distribution is unknown.");
@@ -430,7 +456,7 @@ export function cleanClientSideNotebookLM(
     }
 
     // --- SECTION 3.1: Sampling Distribution of the Mean formulas ---
-    if (/^3\.1\s+Sampling Distribution of the Mean/i.test(line)) {
+    if (!preserveText && /^3\.1\s+Sampling Distribution of the Mean/i.test(line)) {
       processed.push("### 3.1 Sampling Distribution of the Mean");
       processed.push("");
       processed.push("For a random sample of size $n$ from a population with mean $\\mu$ and standard deviation $\\sigma$:");
@@ -461,7 +487,7 @@ export function cleanClientSideNotebookLM(
     }
 
     // --- SECTION 3.2: Sampling Distribution of the Proportion formulas ---
-    if (/^3\.2\s+Sampling Distribution of the Proportion/i.test(line)) {
+    if (!preserveText && /^3\.2\s+Sampling Distribution of the Proportion/i.test(line)) {
       processed.push("### 3.2 Sampling Distribution of the Proportion");
       processed.push("");
       processed.push("For data classified into two categories, such as success and failure, the sample proportion is");
@@ -530,7 +556,7 @@ export function cleanClientSideNotebookLM(
     }
 
     // --- SECTION 3.3: Difference Between Two Sample Proportions ---
-    if (/^3\.3\s+Difference (?:of|Between) Two Sample Proportions/i.test(line)) {
+    if (!preserveText && /^3\.3\s+Difference (?:of|Between) Two Sample Proportions/i.test(line)) {
       processed.push("### 3.3 Difference Between Two Sample Proportions");
       processed.push("");
       processed.push("Suppose independent samples of sizes $n_1$ and $n_2$ are taken from two populations with population proportions $P_1$ and $P_2$, respectively.");
@@ -579,7 +605,7 @@ export function cleanClientSideNotebookLM(
     }
 
     // --- SYSTEMATIC TABLE 3: Specific Sampling Distributions ---
-    if (/^4\.\s+Specific Sampling Distributions/i.test(line)) {
+    if (!preserveText && /^4\.\s+Specific Sampling Distributions/i.test(line)) {
       processed.push("## 4. Specific Sampling Distributions");
       processed.push("");
       processed.push("The following distributions are essential in inferential statistics:");
@@ -602,7 +628,7 @@ export function cleanClientSideNotebookLM(
     }
 
     // --- SYSTEMATIC TABLE 4: Summary Formula Sheet ---
-    if (/^5\.\s+Summary Formula Sheet/i.test(line) || (/^Concept$/i.test(line) && i + 1 < mergedLines.length && /^Formula$/i.test(mergedLines[i + 1].trim()))) {
+    if (!preserveText && (/^5\.\s+Summary Formula Sheet/i.test(line) || (/^Concept$/i.test(line) && i + 1 < mergedLines.length && /^Formula$/i.test(mergedLines[i + 1].trim())))) {
       processed.push("## 5. Summary Formula Sheet");
       processed.push("");
       processed.push("| Concept | Formula |");
@@ -637,7 +663,7 @@ export function cleanClientSideNotebookLM(
     }
 
     // --- SECTION 6: Practical Applications ---
-    if (/^6\.\s+Practical Applications/i.test(line)) {
+    if (!preserveText && /^6\.\s+Practical Applications/i.test(line)) {
       processed.push("## 6. Practical Applications and Inference");
       processed.push("");
       processed.push("Sampling distributions provide the mathematical foundation for inferential statistics. They allow researchers to use information from a sample to make conclusions about an entire population.");
@@ -655,6 +681,17 @@ export function cleanClientSideNotebookLM(
       processed.push("$$");
       processed.push("P(|\\hat{p} - P| < 0.05)");
       processed.push("$$");
+      processed.push("");
+      i++;
+      continue;
+    }
+
+    // Keep "Term: definition" lines as separate paragraphs when preserveText is enabled
+    if (preserveText && isTermDefinitionLine(line)) {
+      if (processed.length > 0 && processed[processed.length - 1] !== "") {
+        processed.push("");
+      }
+      processed.push(normalizeLineMath(line));
       processed.push("");
       i++;
       continue;
@@ -701,6 +738,21 @@ function normalizeLineMath(line: string): string {
     mathPlaceholders.push(mathStr);
     return `__MATH_PH_${mathPlaceholders.length - 1}__`;
   };
+  const expandInnerMath = (expr: string): string => {
+    let cur = expr;
+    for (let pass = 0; pass < 5 && /__MATH_PH_\d+__/.test(cur); pass++) {
+      cur = cur.replace(/__MATH_PH_(\d+)__/g, (_, id) => {
+        const inner = mathPlaceholders[parseInt(id, 10)] || "";
+        if (inner.startsWith("$$") && inner.endsWith("$$")) return inner.slice(2, -2).trim();
+        if (inner.startsWith("$") && inner.endsWith("$")) return inner.slice(1, -1).trim();
+        if (inner.startsWith("\\(") && inner.endsWith("\\)")) return inner.slice(2, -2).trim();
+        if (inner.startsWith("\\[") && inner.endsWith("\\]")) return inner.slice(2, -2).trim();
+        return inner;
+      });
+    }
+    return cur;
+  };
+  const putWrapped = (expr: string) => putPh(`$${expandInnerMath(expr)}$`);
 
   // 1. Protect all existing math blocks ($$...$$, \[...\], \(...\), $...$, `...`) BEFORE any other regex
   s = s.replace(/(\$\$[\s\S]*?\$\$|(?:\\)+\[[\s\S]*?(?:\\)+\]|(?:\\)+\([\s\S]*?(?:\\)+\)|\$[^$\n]+\$|`[^`]+`)/g, (match) => putPh(match));
@@ -724,11 +776,11 @@ function normalizeLineMath(line: string): string {
   s = s.replace(/√([a-zA-Z0-9]+)/g, "\\sqrt{$1}");
 
   // 2. Normal distributions e.g. Z ~ N(0,1) or \bar{X} \sim N(\mu, \sigma^2/n)
-  s = s.replace(/\b([A-Za-z\\]+(?:_[a-zA-Z0-9{}]+)?)\s*(?:\\sim|~)\s*N\(([^()]+)\)/g, (_, v, p) => putPh(`$${v} \\sim N(${p})$`));
+  s = s.replace(/\b([A-Za-z\\]+(?:_[a-zA-Z0-9{}]+)?)\s*(?:\\sim|~)\s*N\(([^()]+)\)/g, (_, v, p) => putWrapped(`${v} \\sim N(${p})`));
 
   // 3. Whole equations with functions or variables:
-  s = s.replace(/((?:\\[a-zA-Z]+|[A-Za-z]\w*)(?:\([^)\n]*\))?(?:_[0-9a-zA-Z{}]+)?(?:\^[0-9a-zA-Z{}]+)?\s*=\s*\\(?:sqrt|frac)[^\n,;]+)/g, (m) => putPh(`$${m.trim()}$`));
-  s = s.replace(/([a-zA-Z0-9_().\\-]+(?:\s*[-+*/]\s*[a-zA-Z0-9_().\\-]+)*\s*(?:\\ge|\\le|\\geq|\\leq|\\neq|\\approx|\\sim|\\propto|=)\s*\\(?:frac|sqrt)[^\n,;]+)/g, (m) => putPh(`$${m.trim()}$`));
+  s = s.replace(/((?:\\[a-zA-Z]+|[A-Za-z]\w*)(?:\([^)\n]*\))?(?:_[0-9a-zA-Z{}]+)?(?:\^[0-9a-zA-Z{}]+)?\s*=\s*\\(?:sqrt|frac)[^\n,;]+)/g, (m) => putWrapped(m.trim()));
+  s = s.replace(/([a-zA-Z0-9_().\\-]+(?:\s*[-+*/]\s*[a-zA-Z0-9_().\\-]+)*\s*(?:\\ge|\\le|\\geq|\\leq|\\neq|\\approx|\\sim|\\propto|=)\s*\\(?:frac|sqrt)[^\n,;]+)/g, (m) => putWrapped(m.trim()));
 
   // 4. Standalone radicals with balanced braces
   let pos = 0;
@@ -751,7 +803,7 @@ function normalizeLineMath(line: string): string {
         extraEnd = body.endIndex + matchExtra[0].length;
       }
       const formula = s.slice(idx, extraEnd);
-      const ph = putPh(`$${formula}$`);
+      const ph = putWrapped(formula);
       s = s.slice(0, idx) + ph + s.slice(extraEnd);
       pos = idx + ph.length;
       continue;
@@ -773,7 +825,7 @@ function normalizeLineMath(line: string): string {
       const den = extractBalancedBraceCleaner(s, cur);
       if (den) {
         const fullFrac = s.slice(idx, den.endIndex);
-        const ph = putPh(`$${fullFrac}$`);
+        const ph = putWrapped(fullFrac);
         s = s.slice(0, idx) + ph + s.slice(den.endIndex);
         pos = idx + ph.length;
         continue;
@@ -785,40 +837,40 @@ function normalizeLineMath(line: string): string {
   // 6. Greek letters with optional subscripts/superscripts
   s = s.replace(
     /\\(theta|mu|sigma|alpha|beta|gamma|delta|epsilon|zeta|eta|iota|kappa|lambda|nu|xi|pi|rho|tau|upsilon|phi|chi|psi|omega|Theta|Sigma|Delta|Lambda|Phi|Psi|Omega)(?:\^\{[^{}]+\}|\^[0-9a-zA-Z]+)?(?:_\{[^{}]+\}|_[0-9a-zA-Z\\]+)?(?:\^\{[^{}]+\}|\^[0-9a-zA-Z]+)?\b/g,
-    (m) => putPh(`$${m}$`)
+    (m) => putWrapped(m)
   );
 
   // 7. LaTeX accents: \bar{X}, \hat{p}
-  s = s.replace(/\\(bar|hat|tilde|vec)\{([^{}]+)\}/g, (m) => putPh(`$${m}$`));
+  s = s.replace(/\\(bar|hat|tilde|vec)\{([^{}]+)\}/g, (m) => putWrapped(m));
 
   // 8. Common statistical square variables: S^2, s^2
-  s = s.replace(/\b([Ss])\^2\b/g, (m) => putPh(`$${m}$`));
+  s = s.replace(/\b([Ss])\^2\b/g, (m) => putWrapped(m));
 
   // 9. Standard operators: \operatorname{rank}(A), \operatorname{Var}(X), \operatorname{Cov}(X, Y), \operatorname{mode}(X), \operatorname{M.D.}(X)
   s = s.replace(/(?:\\operatorname\{rank\}|\\text\{rank\}|\brank)\s*\(([A-Za-z0-9_]+)\)/g, (_, arg) =>
-    putPh(`$\\operatorname{rank}(${arg})$`)
+    putWrapped(`\\operatorname{rank}(${arg})`)
   );
   s = s.replace(/(?:\\operatorname\{Var\}|\\text\{Var\}|\bVar)\s*\(([A-Za-z0-9_\\^]+)\)/g, (_, arg) =>
-    putPh(`$\\operatorname{Var}(${arg})$`)
+    putWrapped(`\\operatorname{Var}(${arg})`)
   );
   s = s.replace(/(?:\\operatorname\{Cov\}|\\text\{Cov\}|\bCov)\s*\(([^)]+)\)/g, (_, arg) =>
-    putPh(`$\\operatorname{Cov}(${arg})$`)
+    putWrapped(`\\operatorname{Cov}(${arg})`)
   );
   s = s.replace(/(?:\\operatorname\{mode\}|\\text\{mode\}|\bmode)\s*\(([A-Za-z0-9_]+)\)/gi, (_, arg) =>
-    putPh(`$\\operatorname{mode}(${arg})$`)
+    putWrapped(`\\operatorname{mode}(${arg})`)
   );
   s = s.replace(/(?:\\operatorname\{M\.D\.\}|\\text\{M\.D\.\}|\bM\.D\.|\bMD)\s*\(([A-Za-z0-9_]+)\)/gi, (_, arg) =>
-    putPh(`$\\operatorname{M.D.}(${arg})$`)
+    putWrapped(`\\operatorname{M.D.}(${arg})`)
   );
 
   // 10. Matrix Transpose: A^T or A^{\mathsf T}
   s = s.replace(/\b([A-Z])\s*\^\s*(?:\{\s*(?:\\mathsf\s*\{?\s*T\s*\}?|T|top)\s*\}|T|t)\b/g, (_, mat) =>
-    putPh(`$${mat}^{\\mathsf T}$`)
+    putWrapped(`${mat}^{\\mathsf T}`)
   );
 
   // 11. Convergence in distribution: \overset{d}{\longrightarrow}
   s = s.replace(/(?:\\overset\{d\}\{\\longrightarrow\}|\\xrightarrow\{d\}|\\to\^d|->\s*d)\b/g, () =>
-    putPh(`$\\overset{d}{\\longrightarrow}$`)
+    putWrapped(`\\overset{d}{\\longrightarrow}`)
   );
 
   // 12. Chi-square distribution: \chi^2_r
@@ -829,7 +881,9 @@ function normalizeLineMath(line: string): string {
   s = s.replace(/\bshow\s*that\s+p\s+is\s+(an\s+)?unbiased\s*estimator/gi, "show that $\\hat{p}$ is $1unbiased estimator");
 
   // Restore all protected math placeholders
-  s = s.replace(/__MATH_PH_(\d+)__/g, (_, id) => mathPlaceholders[parseInt(id, 10)] || "");
+  for (let pass = 0; pass < 5 && /__MATH_PH_\d+__/.test(s); pass++) {
+    s = s.replace(/__MATH_PH_(\d+)__/g, (_, id) => mathPlaceholders[parseInt(id, 10)] || "");
+  }
 
   // Clean extra whitespace before punctuation
   s = s.replace(/\s+([,.;:?)\]])/g, "$1");

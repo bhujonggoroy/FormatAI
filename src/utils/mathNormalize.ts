@@ -169,17 +169,32 @@ function wrapAllUnwrappedMathSafely(text: string): string {
     mathPlaceholders.push(mathStr);
     return `__MATH_PH_${mathPlaceholders.length - 1}__`;
   };
+  const expandInnerMath = (expr: string): string => {
+    let cur = expr;
+    for (let pass = 0; pass < 5 && /__MATH_PH_\d+__/.test(cur); pass++) {
+      cur = cur.replace(/__MATH_PH_(\d+)__/g, (_, id) => {
+        const inner = mathPlaceholders[parseInt(id, 10)] || "";
+        if (inner.startsWith("$$") && inner.endsWith("$$")) return inner.slice(2, -2).trim();
+        if (inner.startsWith("$") && inner.endsWith("$")) return inner.slice(1, -1).trim();
+        if (inner.startsWith("\\(") && inner.endsWith("\\)")) return inner.slice(2, -2).trim();
+        if (inner.startsWith("\\[") && inner.endsWith("\\]")) return inner.slice(2, -2).trim();
+        return inner;
+      });
+    }
+    return cur;
+  };
+  const putWrapped = (expr: string) => putPh(`$${expandInnerMath(expr)}$`);
 
   // 1. Protect existing math blocks ($$...$$, \[...\], \(...\), $...$, `...`)
   let s = text.replace(/(\$\$[\s\S]+?\$\$|(?:\\)+\[[\s\S]*?(?:\\)+\]|(?:\\)+\([\s\S]*?(?:\\)+\)|\$[^$\n]+\$|`[^`]+`)/g, (match) => putPh(match));
 
   // 2. Normal distributions e.g. Z ~ N(0,1) or \bar{X} \sim N(\mu, \sigma^2/n)
-  s = s.replace(/\b([A-Za-z\\]+(?:_[a-zA-Z0-9{}]+)?)\s*(?:\\sim|~)\s*N\(([^()]+)\)/g, (_, v, p) => putPh(`$${v} \\sim N(${p})$`));
+  s = s.replace(/\b([A-Za-z\\]+(?:_[a-zA-Z0-9{}]+)?)\s*(?:\\sim|~)\s*N\(([^()]+)\)/g, (_, v, p) => putWrapped(`${v} \\sim N(${p})`));
 
   // 3. Whole equations with functions or variables:
   // e.g. SE(p_1 - p_2) = \sqrt{...}, Z = \frac{...}{...}, \sigma_{\bar{X}}^2 = ...
-  s = s.replace(/((?:\\[a-zA-Z]+|[A-Za-z]\w*)(?:\([^)\n]*\))?(?:_[0-9a-zA-Z{}]+)?(?:\^[0-9a-zA-Z{}]+)?\s*=\s*\\(?:sqrt|frac)[^\n,;]+)/g, (m) => putPh(`$${m.trim()}$`));
-  s = s.replace(/([a-zA-Z0-9_().\\-]+(?:\s*[-+*/]\s*[a-zA-Z0-9_().\\-]+)*\s*(?:\\ge|\\le|\\geq|\\leq|\\neq|\\approx|\\sim|\\propto|=)\s*\\(?:frac|sqrt)[^\n,;]+)/g, (m) => putPh(`$${m.trim()}$`));
+  s = s.replace(/((?:\\[a-zA-Z]+|[A-Za-z]\w*)(?:\([^)\n]*\))?(?:_[0-9a-zA-Z{}]+)?(?:\^[0-9a-zA-Z{}]+)?\s*=\s*\\(?:sqrt|frac)[^\n,;]+)/g, (m) => putWrapped(m.trim()));
+  s = s.replace(/([a-zA-Z0-9_().\\-]+(?:\s*[-+*/]\s*[a-zA-Z0-9_().\\-]+)*\s*(?:\\ge|\\le|\\geq|\\leq|\\neq|\\approx|\\sim|\\propto|=)\s*\\(?:frac|sqrt)[^\n,;]+)/g, (m) => putWrapped(m.trim()));
 
   // 4. Standalone radicals: \sqrt{...} with balanced braces
   let pos = 0;
@@ -202,7 +217,7 @@ function wrapAllUnwrappedMathSafely(text: string): string {
         extraEnd = body.endIndex + matchExtra[0].length;
       }
       const formula = s.slice(idx, extraEnd);
-      const ph = putPh(`$${formula}$`);
+      const ph = putWrapped(formula);
       s = s.slice(0, idx) + ph + s.slice(extraEnd);
       pos = idx + ph.length;
       continue;
@@ -224,7 +239,7 @@ function wrapAllUnwrappedMathSafely(text: string): string {
       const den = extractBalancedBrace(s, cur);
       if (den) {
         const fullFrac = s.slice(idx, den.endIndex);
-        const ph = putPh(`$${fullFrac}$`);
+        const ph = putWrapped(fullFrac);
         s = s.slice(0, idx) + ph + s.slice(den.endIndex);
         pos = idx + ph.length;
         continue;
@@ -234,23 +249,25 @@ function wrapAllUnwrappedMathSafely(text: string): string {
   }
 
   // 6. Subscripted variables like t_\nu, t_n, U_i outside $
-  s = s.replace(/\b([tTUuXxYyZz])_([0-9a-zA-Z]|\\[a-zA-Z]+)\b/g, (_, v, sub) => putPh(`$${v}_${sub}$`));
-  s = s.replace(/\b([tTUuXxYyZz])_\{([^{}]+)\}\b/g, (_, v, sub) => putPh(`$${v}_{${sub}}$`));
+  s = s.replace(/\b([tTUuXxYyZz])_([0-9a-zA-Z]|\\[a-zA-Z]+)\b/g, (_, v, sub) => putWrapped(`${v}_${sub}`));
+  s = s.replace(/\b([tTUuXxYyZz])_\{([^{}]+)\}\b/g, (_, v, sub) => putWrapped(`${v}_{${sub}}`));
 
   // 7. Greek letters with optional subscripts/superscripts
   s = s.replace(
     /\\(theta|mu|sigma|alpha|beta|gamma|delta|epsilon|zeta|eta|iota|kappa|lambda|nu|xi|pi|rho|tau|upsilon|phi|chi|psi|omega|Theta|Sigma|Delta|Lambda|Phi|Psi|Omega)(?:\^\{[^{}]+\}|\^[0-9a-zA-Z]+)?(?:_\{[^{}]+\}|_[0-9a-zA-Z\\]+)?(?:\^\{[^{}]+\}|\^[0-9a-zA-Z]+)?\b/g,
-    (m) => putPh(`$${m}$`)
+    (m) => putWrapped(m)
   );
 
   // 8. LaTeX accents: \bar{X}, \hat{p}, \tilde{X}
-  s = s.replace(/\\(bar|hat|tilde|vec)\{([^{}]+)\}/g, (m) => putPh(`$${m}$`));
+  s = s.replace(/\\(bar|hat|tilde|vec)\{([^{}]+)\}/g, (m) => putWrapped(m));
 
   // 9. Common statistical variance variables: S^2, s^2
-  s = s.replace(/\b([Ss])\^2\b/g, (m) => putPh(`$${m}$`));
+  s = s.replace(/\b([Ss])\^2\b/g, (m) => putWrapped(m));
 
   // Restore all protected math placeholders
-  s = s.replace(/__MATH_PH_(\d+)__/g, (_, id) => mathPlaceholders[parseInt(id, 10)] || "");
+  for (let pass = 0; pass < 5 && /__MATH_PH_\d+__/.test(s); pass++) {
+    s = s.replace(/__MATH_PH_(\d+)__/g, (_, id) => mathPlaceholders[parseInt(id, 10)] || "");
+  }
   return s;
 }
 

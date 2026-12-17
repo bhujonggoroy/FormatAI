@@ -2,17 +2,18 @@ import dns from "node:dns";
 dns.setDefaultResultOrder("ipv4first");
 import http from "node:http";
 import express from "express";
-import helmet from "helmet";
 import path from "path";
 import fs from "fs";
 import compression from "compression";
 import { applyRateLimiting, centralErrorHandler } from "./src/server/middleware/rateLimit.ts";
+import { aiGateMiddleware, createSecurityMiddleware } from "./src/server/middleware/security.ts";
 import { healthRouter } from "./src/server/routes/health.ts";
 import { aiConfigRouter } from "./src/server/routes/aiConfig.ts";
 import { skillsRouter } from "./src/server/routes/skills.ts";
 import { cleanRouter } from "./src/server/routes/clean.ts";
 import { polishRouter } from "./src/server/routes/polish.ts";
 import { repairRouter } from "./src/server/routes/repair.ts";
+import { createExportV2Router } from "./src/server/routes/exportV2.ts";
 import { exportRouter } from "./src/server/routes/export.ts";
 export function getTargetPort(): number {
   const portArgIdx = process.argv.indexOf("--port");
@@ -36,22 +37,9 @@ const PORT = getTargetPort();
 
 export function createServerApp(): express.Express {
   const app = express();
+  app.disable("x-powered-by");
   app.set("trust proxy", 1);
-  app.use(
-    helmet({
-      contentSecurityPolicy: {
-        directives: {
-          defaultSrc: ["'self'"], scriptSrc: ["'self'", "'unsafe-inline'", "'unsafe-eval'"],
-          styleSrc: ["'self'", "'unsafe-inline'"], fontSrc: ["'self'", "data:"],
-          imgSrc: ["'self'", "data:", "blob:", "https:"], connectSrc: ["'self'", "https:", "http:"],
-          mediaSrc: ["'self'", "data:", "blob:"], objectSrc: ["'none'"], frameAncestors: ["'self'", "*"],
-        },
-      },
-      crossOriginEmbedderPolicy: false,
-      crossOriginResourcePolicy: { policy: "cross-origin" },
-      frameguard: false,
-    })
-  );
+  app.use(createSecurityMiddleware());
 
   // Compress text/JSON/HTML/JS/CSS, skipping already-compressed binary payloads (docx, pdf, zip)
   app.use(
@@ -82,6 +70,9 @@ export function createServerApp(): express.Express {
     next();
   });
 
+  // Gate AI routes unless AI_ENABLED=true
+  app.use(aiGateMiddleware);
+
   applyRateLimiting(app);
   app.use(express.json({ limit: "10mb" }));
 
@@ -91,6 +82,7 @@ export function createServerApp(): express.Express {
   app.use(cleanRouter);
   app.use(polishRouter);
   app.use(repairRouter);
+  app.use(createExportV2Router());
   app.use(exportRouter);
   app.use(centralErrorHandler);
   return app;

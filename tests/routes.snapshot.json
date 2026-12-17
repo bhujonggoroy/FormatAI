@@ -27,6 +27,7 @@
   "POST /api/repair-fragment",
   "POST /api/skills/reset",
   "POST /api/skills/toggle",
+  "POST /api/v2/export",
   "POST /convert",
   "POST /export"
 ]

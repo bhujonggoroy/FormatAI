@@ -278,6 +278,26 @@ for (let i = 0; i < 40; i++) {
 check(hit429, "40 rapid POSTs to /api/export end with a 429");
 check(last429Msg === "Too many requests. Please try again later.", "rate limit 429 message matches expectation");
 
+// AI routes return 404 by default when AI_ENABLED is not "true"
+const disabledAiTestRes = await fetch(`http://127.0.0.1:${port}/api/ai/test`, {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ providerId: "formatai" }),
+});
+const disabledCleanRes = await fetch(`http://127.0.0.1:${port}/api/preview-clean`, {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ text: "hello" }),
+});
+check(
+  disabledAiTestRes.status === 404 && disabledCleanRes.status === 404,
+  "AI routes return 404 by default when AI_ENABLED is unset"
+);
+
+// Enable AI_ENABLED only for legacy AI rate-limit & engine-mode fallback regression checks
+const prevAiEnabled = process.env.AI_ENABLED;
+process.env.AI_ENABLED = "true";
+
 // Check that model-test burst does not block document routes
 let lastTestStatus = 0;
 for (let i = 0; i < 8; i++) {
@@ -441,6 +461,12 @@ check(
   workingMockBody.ai_skipped_reason === null,
   "formatai_and_others with a working mock provider returns \"ai\""
 );
+
+if (prevAiEnabled === undefined) {
+  delete process.env.AI_ENABLED;
+} else {
+  process.env.AI_ENABLED = prevAiEnabled;
+}
 
 // 5. legacy settings map correctly; unknown mode falls back to default.
 const legacyMapChecks =

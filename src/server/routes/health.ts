@@ -26,28 +26,31 @@ healthRouter.get("/service-worker.js", (_req, res) => {
   }
 });
 
-// Health check endpoint
+// Health check endpoint (never expose secret/key availability)
 healthRouter.get("/api/health", (_req, res) => {
   res.json({
     status: "ok",
-    has_gemini_key: Boolean(process.env.GEMINI_API_KEY),
     service: "FormatAI",
   });
 });
 
-// Endpoint to fetch project files for inspector
+// Endpoint to fetch project files for inspector (disabled unless EXPOSE_PROJECT_FILES=1)
 healthRouter.get("/api/project-files", (_req, res) => {
+  if (process.env.EXPOSE_PROJECT_FILES !== "1") {
+    return res.status(404).json({ error: "Not found" });
+  }
+
   try {
     const readSafe = (fileName: string) => {
       const p = path.join(process.cwd(), fileName);
       return fs.existsSync(p) ? fs.readFileSync(p, "utf-8") : "";
     };
 
-    res.json({
+    return res.json({
       "package.json": readSafe("package.json"),
       "README.md": readSafe("README.md"),
     });
-  } catch (err: any) {
-    res.status(500).json({ error: "Failed to read project files." });
+  } catch {
+    return res.status(500).json({ error: "Failed to read project files." });
   }
 });
