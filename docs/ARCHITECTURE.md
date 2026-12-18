@@ -11,7 +11,7 @@ raw notes ──▶ formatDocument(raw) ──▶ DocumentModel ──┬──�
 
 - **Formatting (`src/shared/formatDocument.ts`)**: Clicking **Format** runs `formatDocument(raw)` once to produce an immutable `DocumentModel` (`{ version: 1, title, markdown, stats, warnings }`) using `parseMarkdown` (`src/shared/markdown/ast.ts`) and text-preserving cleanup (`PRESERVE_TEXT_SKILL_IDS`, `preserveText: true`).
 - **Strict Separation**: Typing in the editor only marks status `"Not formatted yet"`. Preview (`src/next/DocumentPreview.tsx`) and Export (`POST /api/v2/export` in `src/server/routes/exportV2.ts`) read **only** the formatted `DocumentModel`, never raw editor text.
-- **No AI / No Server State**: AI routes return `404` unless `AI_ENABLED=true`. Documents and titles are never cached, persisted, or logged on the server.
+- **No Server State**: Documents and titles are never cached, persisted, or logged on the server.
 - **UI Entry (`src/main.tsx`)**: Renders `src/next/NextApp.tsx` directly with no legacy fallback UI.
 
 ---

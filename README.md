@@ -17,7 +17,6 @@ raw notes ──▶ formatDocument(raw) ──▶ DocumentModel ──┬──�
 - **Single Source of Truth**: Pressing **Format** runs `formatDocument(raw)` (`src/shared/formatDocument.ts`) once and stores the `DocumentModel`. Both the browser preview and `POST /api/v2/export` render strictly from that formatted model.
 - **Native Word Equations (`.docx`)**: `src/server/docx/modelToDocx.ts` + `parseLatexToDocxMath` (`src/server/docxService.ts`) convert LaTeX math into editable Microsoft Word OMML (`<m:oMath>`) and OMML matrices (`<m:m>`).
 - **Deterministic PDF (`.pdf`)**: `src/server/pdfService.ts` renders the exact shared HTML + CSS + KaTeX output via headless Chromium (`playwright-core`) offline with JavaScript disabled in the print frame and embedded `Noto Sans Bengali` + KaTeX WOFF2 fonts.
-- **AI Paused by Default**: No AI API keys or external LLM calls are used in the formatting or export flow. Legacy AI routes return `404` unless `AI_ENABLED=true`.
 
 See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) for the complete architecture specification.
 
