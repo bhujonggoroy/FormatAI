@@ -1,209 +1,89 @@
 # FormatAI — Academic Mathematical Editor, LaTeX Typesetter & Document Formatter
 
-A lightweight, high-performance web application and PWA that transforms messy, raw study notes, lecture summaries, and broken equations copied from **ChatGPT, Google Gemini, Claude, NotebookLM**, or any academic source into clean, publication-grade academic documents and editable Microsoft Word (**`.docx`**) files with standard LaTeX and native OMML math formulas.
+FormatAI transforms raw study notes, lecture summaries, exam banks, and LaTeX equations into a single canonical document model (`DocumentModel`) and exports identical formatted **DOCX**, **PDF**, and **Markdown** files without altering or inventing the author's wording.
 
 ---
 
-## Features
+## Architecture Overview ("Format Once -> Render Everywhere")
 
-- **Google Gemini AI Normalization**: Intelligent cleanup of unstructured NotebookLM copy-pastes, fixing LaTeX syntax errors, unclosed brackets, and broken tokens.
-- **Unicode Math Engine**: Automatically renders superscripts (² ³ ⁿ), subscripts (₀ ₁ ₖ), Greek symbols (α, β, θ, λ, π, Δ), and calculus/algebra operators (∫, ∑, √, ∂, ±, ≤, ≥, ≠, ≈) so formulas look crisp in Word without requiring external equation plugins.
-- **Semantic DOCX Structuring**: Uses `python-docx` to apply hierarchical heading styles (Heading 1/2/3), bullet points, numbered lists, bold keywords, code blocks, and formula callout boxes.
-- **Ready for Free Serverless Deployment**: Configured out-of-the-box for **Vercel** (Serverless Python functions) and **Render** (Free Web Service tier).
-- **Interactive Live Preview**: Clean split-pane web UI with pre-loaded academic samples (Thermodynamics, Machine Learning, Calculus).
-
----
-
-## How It Works
-
-```
-[Raw NotebookLM Notes]
-          │
-          ▼
-1. Gemini API (gemini-2.0-flash / gemini-3.8-flash)
-   - Normalizes LaTeX & math notation
-   - Organizes content into Markdown headings (#, ##, ###), bold & lists
-   - Preserves 100% of factual content (no summarization)
-          │
-          ▼
-2. Unicode Math Sanitizer
-   - Converts symbols: \alpha -> α, \sum -> ∑, \sqrt -> √, x^2 -> x²
-          │
-          ▼
-3. python-docx Document Builder
-   - Formats typography, margins, heading accents & callout cards
-          │
-          ▼
-[Clean .docx File Downloaded Directly to User's Computer]
+```text
+raw notes ──▶ formatDocument(raw) ──▶ DocumentModel ──┬──▶ Browser Preview (React + KaTeX)
+                                                      ├──▶ DOCX (docx + native Word OMML)
+                                                      ├──▶ PDF (headless Chromium + KaTeX)
+                                                      └──▶ MD (model.markdown verbatim)
 ```
 
----
+- **Single Visual Spec (`src/shared/documentStyle.ts`)**: All typography, margins, A4 page size, colors, table rules, and page numbering rules (`Page X of Y`) live in `DOCUMENT_STYLE`.
+- **Single Source of Truth**: Pressing **Format** runs `formatDocument(raw)` (`src/shared/formatDocument.ts`) once and stores the `DocumentModel`. Both the browser preview and `POST /api/v2/export` render strictly from that formatted model.
+- **Native Word Equations (`.docx`)**: `src/server/docx/modelToDocx.ts` + `parseLatexToDocxMath` (`src/server/docxService.ts`) convert LaTeX math into editable Microsoft Word OMML (`<m:oMath>`) and OMML matrices (`<m:m>`).
+- **Deterministic PDF (`.pdf`)**: `src/server/pdfService.ts` renders the exact shared HTML + CSS + KaTeX output via headless Chromium (`playwright-core`) offline with JavaScript disabled in the print frame and embedded `Noto Sans Bengali` + KaTeX WOFF2 fonts.
+- **AI Paused by Default**: No AI API keys or external LLM calls are used in the formatting or export flow. Legacy AI routes return `404` unless `AI_ENABLED=true`.
 
-## How to Get a Free Gemini API Key
-
-1. Visit **[Google AI Studio](https://aistudio.google.com/apikey)**.
-2. Sign in with your Google Account.
-3. Click **"Get API key"** (or **"Create API key"**).
-4. Select or create a Google Cloud project.
-5. Copy your API key (starts with `AIza...`).
-6. Keep this key safe. You will add it as the `GEMINI_API_KEY` environment variable.
+See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) for the complete architecture specification.
 
 ---
 
-## Free Deployment Options
+## Local Development & Verification
 
-### Option A: Deploy to Vercel (Serverless Free Tier)
+### Requirements
+- **Node.js** `>= 20.0.0`
+- **Chromium** for Playwright PDF export (`npx playwright-core install chromium`)
 
-Vercel natively supports Python serverless functions via `@vercel/python`.
+### Commands
 
-1. **Push your code to GitHub**:
-   ```bash
-   git init
-   git add .
-   git commit -m "Initial commit of FormatAI"
-   git branch -M main
-   git remote add origin https://github.com/your-username/formatai.git
-   git push -u origin main
-   ```
+```bash
+# Install dependencies
+npm install
 
-2. **Import Project into Vercel**:
-   - Go to [vercel.com](https://vercel.com) and log in.
-   - Click **"Add New..."** > **"Project"**.
-   - Select your GitHub repository.
+# Install Playwright Chromium browser (once)
+npx playwright-core install chromium
 
-3. **Configure Environment Variable**:
-   - In the project configuration screen, expand **"Environment Variables"**.
-   - Key: `GEMINI_API_KEY`
-   - Value: `YOUR_GEMINI_API_KEY` (paste your AI Studio key)
-   - Click **"Add"**.
+# Start development server (port 3000)
+npm run dev
 
-4. **Deploy**:
-   - Click **"Deploy"**.
-   - Vercel will build the serverless functions using `vercel.json` and `requirements.txt`.
-   - Your converter is live at `https://your-project.vercel.app`!
+# Type-check
+npm run lint
 
----
+# Build production bundle (Vite client + esbuild server)
+npm run build
 
-### Option B: Deploy to Render (Free Web Service)
-
-Render provides a 100% free web service tier with full Python & Gunicorn support.
-
-1. **Push your repository to GitHub** (as shown above).
-
-2. **Create a New Web Service on Render**:
-   - Go to [render.com](https://render.com) and sign in.
-   - Click **"New +"** and select **"Web Service"**.
-   - Connect your GitHub account and select your repository.
-
-3. **Configure the Service**:
-   - **Name**: `formatai`
-   - **Language / Environment**: `Python 3`
-   - **Branch**: `main`
-   - **Build Command**: `pip install -r requirements.txt`
-   - **Start Command**: `gunicorn app:app`
-   - **Instance Type**: `Free`
-
-4. **Add the Environment Variable**:
-   - Scroll down to **"Environment Variables"**.
-   - Click **"Add Environment Variable"**.
-   - Key: `GEMINI_API_KEY`
-   - Value: `YOUR_GEMINI_API_KEY`
-
-5. **Deploy**:
-   - Click **"Create Web Service"**.
-   - Render will provision the container, install packages, and launch Gunicorn.
-   - Your app will be accessible at `https://formatai.onrender.com`.
-
----
-
-## Local Development Setup
-
-To run the application and test conversion locally:
-
-1. **Clone the repository**:
-   ```bash
-   git clone https://github.com/your-username/formatai.git
-   cd formatai
-   ```
-
-2. **Create a Python virtual environment**:
-   ```bash
-   python3 -m venv venv
-   source venv/bin/activate   # On Windows: venv\Scripts\activate
-   ```
-
-3. **Install dependencies**:
-   ```bash
-   pip install -r requirements.txt
-   ```
-
-4. **Configure your API Key**:
-   Create a `.env` file in the project root:
-   ```env
-   GEMINI_API_KEY=your_actual_gemini_api_key_here
-   PORT=5000
-   ```
-
-5. **Run the server**:
-   ```bash
-   python app.py
-   ```
-   Open `http://localhost:5000` in your web browser.
+# Run full regression, shared-core, DOCX/MD, PDF, frontend, security, and parity tests
+npm test
+```
 
 ---
 
 ## API Reference
 
-### `POST /convert`
-Takes raw text and returns a streamed `.docx` file attachment.
+### `POST /api/v2/export`
+Exports a formatted `DocumentModel` into `docx`, `pdf`, or `md`.
 
-**Request Body (JSON):**
+**Request Body (`application/json`):**
 ```json
 {
-  "text": "Your raw NotebookLM notes with formulas...",
-  "title": "Thermodynamics Chapter 3",
-  "font": "Calibri"
+  "markdown": "# Title\n\n$$\n\\bar{X} = \\frac{1}{n} \\sum_{i=1}^{n} X_i\n$$",
+  "title": "Sampling Distributions",
+  "format": "docx"
 }
 ```
 
-**Response:**
-- Binary `application/vnd.openxmlformats-officedocument.wordprocessingml.document` download.
+**Allowed `format` values:** `"docx"` | `"pdf"` | `"md"`.
 
-### `POST /api/preview-clean`
-Returns the cleaned Markdown structure and Unicode math text without generating a DOCX binary.
-
-**Response (JSON):**
-```json
-{
-  "cleaned_markdown": "# Thermodynamics Chapter 3\n\n## 1. First Law of Thermodynamics\n..."
-}
-```
+### `GET /api/health`
+Returns `{ "status": "ok", "service": "FormatAI" }`.
 
 ---
 
-## 🎓 Project Motto & Dedication
+## Open Source Heritage & Attributions
 
-> **"ChatGPT, Gemini, Claude, NotebookLM বা যেকোনো source থেকে পাওয়া AI-generated বা copy-pasted content-কে স্বয়ংক্রিয়ভাবে mathematical, scientific, textual এবং academic formatting সহ একটি clean, professional, editable DOCX document-এ রূপান্তর করা—শিক্ষার্থীদের জন্য সম্পূর্ণ বিনামূল্যে।"**
-
-*English Translation:*  
-*"To automatically transform AI-generated or copy-pasted content from ChatGPT, Gemini, Claude, NotebookLM or any source into a clean, professional, editable DOCX document with mathematical, scientific, textual, and academic formatting—completely free of charge for students."*
-
----
-
-## 🏛️ Open Source Heritage & GitHub Attributions
-
-This project integrates algorithms, rules, and standards adapted from 4 remarkable open-source projects:
-
-1. **[docx-math-skill](https://github.com/Future-3526038670/docx-math-skill)** (MIT License) - Translates LaTeX math expressions into native Microsoft Word OMML (`<m:oMath>`) blocks, fraction bars, and radical roots.
-2. **[scientific-agent-skills](https://github.com/K-Dense-AI/scientific-agent-skills)** (MIT / Apache-2.0) - Standardizes physical units (SI symbols), chemical formulas, IUPAC notation, and scientific notations.
-3. **[pandoc-math-docx](https://github.com/Kantyc/pandoc-math-docx)** (MIT License) - Normalizes Pandoc markdown math delimiters (`$...$`, `$$...$$`) and multi-line equations.
-4. **[academic-manuscript-skill](https://github.com/kchemorion/academic-manuscript-skill)** (MIT License) - Structures academic abstracts, keywords, Booktabs tables, and IEEE/APA citations.
-
-All upstream licenses have been reviewed and are 100% compliant under permissive open-source terms. See [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md) for detailed legal analysis.
+FormatAI builds upon permissive open-source rules and standards (see [`THIRD_PARTY_LICENSES.md`](THIRD_PARTY_LICENSES.md)):
+- **[docx-math-skill](https://github.com/Future-3526038670/docx-math-skill)** (MIT) — Native Word OMML (`<m:oMath>`) conversion patterns.
+- **[scientific-agent-skills](https://github.com/K-Dense-AI/scientific-agent-skills)** (MIT / Apache-2.0) — SI units and chemical notation formatting.
+- **[academic-manuscript-skill](https://github.com/kchemorion/academic-manuscript-skill)** (MIT) — Academic manuscript sections and Booktabs tables.
 
 ---
 
 ## License
-Released under the [MIT License](LICENSE).  
-Copyright (c) 2025–2026 **Bhujonggo Roy** and **FormatAI Contributors**.  
-100% free and open-source for students, researchers, and educators worldwide.
+
+Released under the [MIT License](LICENSE).
+Copyright (c) 2025–2026 **Bhujonggo Roy** and **FormatAI Contributors**.

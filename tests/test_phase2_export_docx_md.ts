@@ -325,21 +325,6 @@ async function runTests(): Promise<void> {
       const xml = await z.file("word/document.xml")?.async("string");
       assert.ok(xml && xml.includes("Depth 12"), "Nested item 12 rendered in DOCX");
     });
-
-    await test("Legacy POST /api/export continues to work untouched", async () => {
-      const res = await fetch(`${baseUrl}/api/export`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          text: "# Legacy Check\n\nBody text.",
-          cleanedMarkdown: "# Legacy Check\n\nBody text.",
-          format: "md",
-        }),
-      });
-      assert.equal(res.status, 200);
-      const bodyText = await res.text();
-      assert.ok(bodyText.includes("Legacy Check"));
-    });
   } finally {
     server.close();
   }

@@ -17,10 +17,10 @@ async function runSkillTests() {
     }
   }
 
-  // 1. Conflict Detection between docx-math-skill and pandoc-math-docx
-  const conflictsBoth = skillRegistry.checkSkillConflicts(["docx-math-skill", "pandoc-math-docx"]);
-  assert(conflictsBoth.hasConflicts === true, "Test 1: Conflict detector identifies hard conflict between docx-math-skill and pandoc-math-docx");
-  assert(conflictsBoth.conflicts.length > 0, "Test 1: Conflict list includes descriptive message");
+  // 1. Single Math Path Registry Check
+  const resolvedMath = skillRegistry.getSkill("docx-math-skill");
+  assert(resolvedMath?.id === "math-docx", "Test 1: Math alias resolves to canonical math-docx skill");
+  assert(!skillRegistry.getSkill("pandoc-math-docx"), "Test 1: Second math path pandoc-math-docx is removed");
 
   const conflictsSingle = skillRegistry.checkSkillConflicts(["docx-math-skill", "chem-equation-skill"]);
   assert(conflictsSingle.hasConflicts === false, "Test 2: No conflicts between orthogonal skills (math + chemistry)");

@@ -1,6 +1,7 @@
 import dns from "node:dns";
 dns.setDefaultResultOrder("ipv4first");
 import http from "node:http";
+import { fileURLToPath } from "node:url";
 import express from "express";
 import path from "path";
 import fs from "fs";
@@ -8,13 +9,15 @@ import compression from "compression";
 import { applyRateLimiting, centralErrorHandler } from "./src/server/middleware/rateLimit.ts";
 import { aiGateMiddleware, createSecurityMiddleware } from "./src/server/middleware/security.ts";
 import { healthRouter } from "./src/server/routes/health.ts";
-import { aiConfigRouter } from "./src/server/routes/aiConfig.ts";
-import { skillsRouter } from "./src/server/routes/skills.ts";
-import { cleanRouter } from "./src/server/routes/clean.ts";
-import { polishRouter } from "./src/server/routes/polish.ts";
-import { repairRouter } from "./src/server/routes/repair.ts";
 import { createExportV2Router } from "./src/server/routes/exportV2.ts";
-import { exportRouter } from "./src/server/routes/export.ts";
+
+export function isProductionMode(): boolean {
+  const entryPath = fileURLToPath(import.meta.url);
+  if (entryPath.endsWith(path.join("dist", "server.mjs"))) return true;
+  if (process.env.NODE_ENV === "production") return true;
+  if (process.env.VERCEL) return true;
+  return false;
+}
 export function getTargetPort(): number {
   const portArgIdx = process.argv.indexOf("--port");
   if (portArgIdx !== -1 && process.argv[portArgIdx + 1]) {
@@ -35,11 +38,11 @@ export function getTargetPort(): number {
 
 const PORT = getTargetPort();
 
-export function createServerApp(): express.Express {
+export function createServerApp(options: { isDev?: boolean } = {}): express.Express {
   const app = express();
   app.disable("x-powered-by");
   app.set("trust proxy", 1);
-  app.use(createSecurityMiddleware());
+  app.use(createSecurityMiddleware({ isDev: options.isDev }));
 
   // Compress text/JSON/HTML/JS/CSS, skipping already-compressed binary payloads (docx, pdf, zip)
   app.use(
@@ -64,7 +67,7 @@ export function createServerApp(): express.Express {
 
   // Requirement 6: every /api route -> Cache-Control: no-store
   app.use((req, res, next) => {
-    if (req.path.startsWith("/api") || req.path === "/export" || req.path === "/convert") {
+    if (req.path.startsWith("/api")) {
       res.setHeader("Cache-Control", "no-store");
     }
     next();
@@ -77,18 +80,12 @@ export function createServerApp(): express.Express {
   app.use(express.json({ limit: "10mb" }));
 
   app.use(healthRouter);
-  app.use(aiConfigRouter);
-  app.use(skillsRouter);
-  app.use(cleanRouter);
-  app.use(polishRouter);
-  app.use(repairRouter);
   app.use(createExportV2Router());
-  app.use(exportRouter);
   app.use(centralErrorHandler);
   return app;
 }
 
-export const app = createServerApp();
+export const app = createServerApp({ isDev: !isProductionMode() });
 let isServerListening = false;
 let activeHttpServer: http.Server | null = null;
 
@@ -100,7 +97,7 @@ export async function startStandaloneServer() {
 
   const distPath = path.join(process.cwd(), "dist");
   const hasDist = fs.existsSync(distPath) && fs.existsSync(path.join(distPath, "index.html"));
-  const isProduction = process.env.NODE_ENV === "production" || hasDist;
+  const isProduction = isProductionMode();
 
   const serveStaticWithHeaders = (rootPath: string) => {
     app.use(
@@ -130,17 +127,35 @@ export async function startStandaloneServer() {
 
   if (isProduction && hasDist) {
     serveStaticWithHeaders(distPath);
-  } else {
-    try {
-      const { createServer: createViteServer } = await import("vite");
-      const vite = await createViteServer({ server: { middlewareMode: true, ws: { server: httpServer } }, appType: "spa" });
-      app.use(vite.middlewares);
-    } catch (viteErr) {
-      console.warn("Vite middleware unavailable, serving dist fallback:", viteErr);
-      if (fs.existsSync(distPath)) {
-        serveStaticWithHeaders(distPath);
+  } else if (!isProduction) {
+    let viteMiddleware: express.RequestHandler | null = null;
+    let viteReadyPromise: Promise<void> | null = null;
+    app.use((req, res, next) => {
+      if (viteMiddleware) return viteMiddleware(req, res, next);
+      if (viteReadyPromise) {
+        return viteReadyPromise.then(() => (viteMiddleware ? viteMiddleware(req, res, next) : next())).catch(next);
       }
-    }
+      return next();
+    });
+    httpServer.once("listening", () => {
+      viteReadyPromise = (async () => {
+        try {
+          const { createServer: createViteServer } = await import("vite");
+          const vite = await createViteServer({
+            server: { middlewareMode: true, ws: { server: httpServer } },
+            appType: "spa",
+          });
+          viteMiddleware = vite.middlewares;
+        } catch (viteErr) {
+          console.warn("Vite middleware unavailable, serving dist fallback:", viteErr);
+          if (fs.existsSync(distPath)) {
+            serveStaticWithHeaders(distPath);
+          }
+        }
+      })();
+    });
+  } else if (fs.existsSync(distPath)) {
+    serveStaticWithHeaders(distPath);
   }
 
   httpServer.on("error", (err: any) => {
@@ -157,7 +172,13 @@ export async function startStandaloneServer() {
   return httpServer;
 }
 
-if (!process.env.VERCEL) {
+const mainArg = process.argv[1] ? path.resolve(process.argv[1]) : "";
+const isServerEntry =
+  mainArg.endsWith(`${path.sep}server.ts`) ||
+  mainArg.endsWith(`${path.sep}server.backend.ts`) ||
+  mainArg.endsWith(path.join("dist", "server.mjs"));
+
+if (!process.env.VERCEL && isServerEntry) {
   startStandaloneServer().catch((err) => console.error("Failed to start server:", err));
 }
 

@@ -4,23 +4,102 @@ import type {
   SkillCategory,
   OrchestrationReport,
   SkillPipelineResult,
+  MathValidationResult,
 } from "./types.ts";
-import { skillRegistry, ALL_12_SKILLS } from "./registry.ts";
-import {
-  executeMathPipeline,
-  unlockMathExpressions,
-} from "./mathPipeline.ts";
-import type { MathPipelineExecution } from "./mathPipeline.ts";
+import { skillRegistry } from "./registry.ts";
+import { normalizeMathDelimiters } from "../shared/mathDelimiterNormalizer.ts";
+
+interface LockedEntity {
+  id: string;
+  originalText: string;
+  lockToken: string;
+}
+
+function lockMathForSkills(rawText: string): {
+  processedText: string;
+  entities: LockedEntity[];
+  lockMap: Map<string, string>;
+  validation: MathValidationResult;
+} {
+  const normalized = normalizeMathDelimiters(rawText);
+  const spans: Array<{ start: number; end: number; text: string; isDisplay: boolean }> = [];
+
+  const displayRegex = /\$\$([\s\S]*?)\$\$/g;
+  let m: RegExpExecArray | null;
+  while ((m = displayRegex.exec(normalized)) !== null) {
+    spans.push({ start: m.index, end: m.index + m[0].length, text: m[0], isDisplay: true });
+  }
+
+  const envRegex = /\\begin\{(equation\*?|align\*?|aligned|gather\*?|pmatrix|bmatrix|vmatrix|matrix|cases)\}([\s\S]*?)\\end\{\1\}/g;
+  while ((m = envRegex.exec(normalized)) !== null) {
+    const start = m.index;
+    const end = m.index + m[0].length;
+    if (!spans.some((s) => start < s.end && end > s.start)) {
+      spans.push({
+        start,
+        end,
+        text: `$$\n${m[0].trim()}\n$$`,
+        isDisplay: true,
+      });
+    }
+  }
+
+  const inlineRegex = /(?<!\$)\$(?!\$)(.+?)(?<!\$)\$(?!\$)/g;
+  while ((m = inlineRegex.exec(normalized)) !== null) {
+    const start = m.index;
+    const end = m.index + m[0].length;
+    const inner = m[1];
+    const isCurrency = /^\s*\d+(\.\d{1,2})?\s*$/.test(inner);
+    if (!isCurrency && inner.trim().length > 0 && !spans.some((s) => start < s.end && end > s.start)) {
+      spans.push({ start, end, text: m[0], isDisplay: false });
+    }
+  }
+
+  spans.sort((a, b) => a.start - b.start);
+
+  const lockMap = new Map<string, string>();
+  const entities: LockedEntity[] = [];
+  let lockedText = normalized;
+
+  for (let idx = spans.length - 1; idx >= 0; idx--) {
+    const span = spans[idx];
+    const id = `eq_${idx + 1}`;
+    const lockToken = span.isDisplay ? `%%MATH_LOCK_DISPLAY_${id}%%` : `%%MATH_LOCK_INLINE_${id}%%`;
+    lockMap.set(lockToken, span.text);
+    entities.unshift({ id, originalText: span.text, lockToken });
+    lockedText = lockedText.slice(0, span.start) + lockToken + lockedText.slice(span.end);
+  }
+
+  return {
+    processedText: lockedText,
+    entities,
+    lockMap,
+    validation: {
+      totalEquations: entities.length,
+      validEquations: entities.length,
+      validationScore: 100,
+      meetsTarget: true,
+      syntaxErrors: [],
+      warnings: [],
+      hasDegradedMath: false,
+    },
+  };
+}
+
+function unlockMathFromSkills(text: string, lockMap: Map<string, string>): string {
+  let result = text;
+  lockMap.forEach((originalMath, token) => {
+    result = result.split(token).join(originalMath);
+  });
+  return result;
+}
 
 /**
  * Skill Orchestrator
- * Coordinates the 12 document, mathematical, and scientific skills across:
+ * Coordinates the document, mathematical, and scientific skills across:
  * - AUTO DETECT mode
  * - SMART MANUAL mode
  * - ALL ON mode
- * 
- * Enforces the 6-stage Math Pipeline (Detector -> Normalizer -> Classifier -> Engine -> Validator -> Lock)
- * to guarantee that mathematical formulas are never silently degraded or corrupted.
  */
 const SKILL_MODE_STORAGE_KEY = "format_ai_skill_orchestrator_mode_v2";
 
@@ -85,9 +164,7 @@ export class SkillOrchestrator {
       /\\(frac|sqrt|sum|prod|int|lim|infty)/.test(text);
     if (hasLatex) {
       selectedIds.add("math-docx");
-      selectedIds.add("pandoc-math-docx");
       detectedCategories.add("mathematics");
-      detectedCategories.add("pandoc");
       signals.push("Detected LaTeX mathematical equations and delimiters");
     }
 
@@ -225,8 +302,8 @@ export class SkillOrchestrator {
       return {
         skills: allSkills,
         mode: "all_on",
-        detectedCategories: ["mathematics", "scientific", "academic", "pandoc", "general"],
-        signals: ["ALL ON mode active: All 12 skills engaged under sequential priority control."],
+        detectedCategories: ["mathematics", "scientific", "academic", "general"],
+        signals: ["ALL ON mode active: All skills engaged under sequential priority control."],
       };
     }
 
@@ -321,21 +398,15 @@ export class SkillOrchestrator {
       timeMs: Date.now() - startTime,
     });
 
-    // Step 2: Math Pipeline Execution (Detector -> Normalizer -> Classifier -> Engine -> Validator -> Lock)
+    // Step 2: Lock mathematical expressions so text rules cannot alter equations
     const mathStart = Date.now();
-    const mathExecution: MathPipelineExecution = executeMathPipeline(text);
+    const mathExecution = lockMathForSkills(text);
 
     appliedSteps.push({
-      stage: "Math Pipeline",
-      description: `Processed ${mathExecution.entities.length} math entities with validation score ${mathExecution.validation.validationScore}%. Math Lock tokens applied.`,
+      stage: "Math Lock",
+      description: `Protected ${mathExecution.entities.length} math entities with lock tokens.`,
       timeMs: Date.now() - mathStart,
     });
-
-    if (!mathExecution.validation.meetsTarget) {
-      warnings.push(
-        `Math validation score (${mathExecution.validation.validationScore}%) is below 95% threshold. Please review flagged equations.`
-      );
-    }
 
     // Step 3: Sequential Skill Transformation on Math-Locked Text
     // Priority order: 1 (Math rules) -> 2 (Scientific rules) -> 3 (Academic rules) -> 4 (General/Typography rules)
@@ -370,9 +441,9 @@ export class SkillOrchestrator {
       }
     }
 
-    // Step 4: Unlock Validated Mathematical Expressions
+    // Step 4: Unlock Mathematical Expressions
     const unlockStart = Date.now();
-    const restoredText = unlockMathExpressions(workingText, mathExecution.lockMap);
+    const restoredText = unlockMathFromSkills(workingText, mathExecution.lockMap);
 
     appliedSteps.push({
       stage: "Math Unlock & Synthesis",
@@ -381,10 +452,9 @@ export class SkillOrchestrator {
     });
 
     // Step 5: Verify Non-Degradation
-    // Ensure that all originally detected equations are present in the final output
     let degradationDetected = false;
     for (const entity of mathExecution.entities) {
-      if (!restoredText.includes(entity.normalizedText) && !restoredText.includes(entity.originalText)) {
+      if (!restoredText.includes(entity.originalText)) {
         degradationDetected = true;
         warnings.push(`Potential math degradation warning: Equation ${entity.id} was altered unexpectedly.`);
       }

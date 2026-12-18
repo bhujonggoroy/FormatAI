@@ -482,19 +482,6 @@ async function main(): Promise<void> {
 
     await mobileContext.close();
 
-    // --- ?legacy=1 FALLBACK SMOKE CHECK ---
-    const legacyContext = await browser.newContext({ viewport: { width: 1280, height: 800 } });
-    const legacyPage = await legacyContext.newPage();
-    legacyPage.on("pageerror", (err) => pageErrors.push(String(err)));
-    await legacyPage.goto(`${baseUrl}/?legacy=1`, { waitUntil: "domcontentloaded" });
-    await legacyPage.waitForFunction(
-      () => (document.getElementById("root")?.innerHTML.length ?? 0) > 50,
-      { timeout: 15000 }
-    );
-    const legacyRootHtml = await legacyPage.locator("#root").innerHTML();
-    check(legacyRootHtml.length > 50, "?legacy=1 dynamically loads legacy App");
-    await legacyContext.close();
-
     check(consoleErrors.length === 0, "Zero browser console errors", consoleErrors.join(" | "));
     check(pageErrors.length === 0, "Zero uncaught page errors", pageErrors.join(" | "));
     check(cspViolations.length === 0, "Zero CSP violations", cspViolations.join(" | "));

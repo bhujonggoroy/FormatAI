@@ -11,15 +11,14 @@
   "scripts": {
     "dev": "tsx server.ts",
     "build": "vite build && esbuild server.backend.ts --bundle --platform=node --format=esm --packages=external --sourcemap --outfile=dist/server.mjs",
-    "start": "node server.ts",
+    "start": "node dist/server.mjs",
     "lint": "tsc --noEmit",
-    "test": "tsx tests/regression.ts"
+    "test": "tsx tests/regression.ts && tsx tests/test_phase1_shared_core.ts && tsx tests/test_phase2_export_docx_md.ts && tsx tests/test_phase3_pdf_engine.ts && tsx tests/test_phase4_frontend.ts && tsx tests/test_phase5_security.ts && tsx tests/test_architecture_parity.ts"
   },
   "dependencies": {
     "@google/genai": "^2.4.0",
     "@tailwindcss/vite": "^4.3.3",
     "@types/katex": "^0.16.8",
-    "@types/pdfkit": "^0.17.6",
     "@vitejs/plugin-react": "^6.1.1",
     "compression": "^1.8.2",
     "docx": "^9.7.1",
@@ -28,13 +27,9 @@
     "express": "^4.21.2",
     "express-rate-limit": "^8.7.1",
     "helmet": "^8.3.0",
-    "html2canvas": "^1.4.1",
-    "html2canvas-pro": "^2.4.5",
-    "jspdf": "^4.2.1",
     "katex": "^0.18.7",
     "lucide-react": "^0.546.0",
     "motion": "^12.23.24",
-    "pdfkit": "^0.20.2",
     "playwright-core": "1.66.0",
     "react": "^19.0.1",
     "react-dom": "^19.0.1",
@@ -48,7 +43,6 @@
   "devDependencies": {
     "@types/compression": "^1.8.1",
     "@types/express": "^4.17.21",
-    "@types/html2canvas": "^1.0.0",
     "@types/node": "^22.14.0",
     "@types/react": "^19.3.0",
     "@types/react-dom": "^19.3.0",

@@ -28,7 +28,6 @@ export interface DocumentModel {
  */
 const PRESERVE_TEXT_SKILL_IDS = [
   "math-docx",
-  "pandoc-math-docx",
   "stat-notation-docx",
   "scientific-docx",
   "chem-equation-skill",

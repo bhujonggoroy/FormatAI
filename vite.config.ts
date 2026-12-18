@@ -17,9 +17,6 @@ export default defineConfig(() => {
               if (id.includes('katex')) {
                 return 'vendor-katex';
               }
-              if (id.includes('jspdf') || id.includes('html2canvas')) {
-                return 'vendor-pdf';
-              }
               if (id.includes('lucide-react')) {
                 return 'vendor-lucide';
               }

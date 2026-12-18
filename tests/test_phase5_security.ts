@@ -70,13 +70,15 @@ async function main(): Promise<void> {
     "Service worker never caches /api/* responses or non-GET mutations"
   );
 
-  // 2. Boot hardened server serving dist/ + API routes
+  // 2. Boot hardened server serving dist/ + API routes (standalone strict defaults)
   const prevAi = process.env.AI_ENABLED;
   const prevExpose = process.env.EXPOSE_PROJECT_FILES;
-  const prevLegacy = process.env.LEGACY_UI;
+  const prevCspHeader = process.env.CSP_HEADER_VALUE;
+  const prevAllowedFrames = process.env.ALLOWED_FRAME_ANCESTORS;
   delete process.env.AI_ENABLED;
   delete process.env.EXPOSE_PROJECT_FILES;
-  delete process.env.LEGACY_UI;
+  delete process.env.CSP_HEADER_VALUE;
+  delete process.env.ALLOWED_FRAME_ANCESTORS;
 
   const rootApp = express();
   rootApp.use(createServerApp());
@@ -368,13 +370,189 @@ async function main(): Promise<void> {
     check(consoleErrors.length === 0, "Zero browser console errors under strict CSP", consoleErrors.join(" | "));
     check(pageErrors.length === 0, "Zero uncaught page errors under strict CSP", pageErrors.join(" | "));
     check(cspViolations.length === 0, "Zero CSP violations in browser", cspViolations.join(" | "));
+
+    // 8. Preview frame embedding (configured trusted origins only)
+    const allowedFrameApp = express();
+    const disallowedFrameApp = express();
+    const allowedFrameServer = http.createServer(allowedFrameApp);
+    const disallowedFrameServer = http.createServer(disallowedFrameApp);
+    await new Promise<void>((r) => allowedFrameServer.listen(0, "127.0.0.1", r));
+    await new Promise<void>((r) => disallowedFrameServer.listen(0, "127.0.0.1", r));
+    const allowedPort = (allowedFrameServer.address() as { port: number }).port;
+    const disallowedPort = (disallowedFrameServer.address() as { port: number }).port;
+    const allowedOrigin = `http://127.0.0.1:${allowedPort}`;
+    const disallowedOrigin = `http://127.0.0.1:${disallowedPort}`;
+
+    process.env.ALLOWED_FRAME_ANCESTORS = `${allowedOrigin} * https://*.wildcard.invalid`;
+    const framedApp = express();
+    framedApp.use(createServerApp());
+    framedApp.use(express.static(distDir, { index: "index.html" }));
+    framedApp.get(/.*/, (_req, res) => res.sendFile(distIndex));
+    const framedServer = http.createServer(framedApp);
+    await new Promise<void>((r) => framedServer.listen(0, "127.0.0.1", r));
+    const framedPort = (framedServer.address() as { port: number }).port;
+    const framedUrl = `http://127.0.0.1:${framedPort}/`;
+
+    allowedFrameApp.get("/embed.html", (_req, res) => {
+      res.type("html").send(`<!doctype html><html><body><iframe id="app" src="${framedUrl}"></iframe></body></html>`);
+    });
+    disallowedFrameApp.get("/embed.html", (_req, res) => {
+      res.type("html").send(`<!doctype html><html><body><iframe id="app" src="${framedUrl}"></iframe></body></html>`);
+    });
+
+    try {
+      const framedRes = await fetch(framedUrl);
+      const framedCsp = framedRes.headers.get("content-security-policy") || "";
+      check(
+        framedCsp.includes(`frame-ancestors 'self' ${allowedOrigin}`) && !framedCsp.includes("*"),
+        "Configured preview frame-ancestors allows trusted origin only and strips wildcards",
+        framedCsp
+      );
+      check(
+        !framedRes.headers.has("x-frame-options"),
+        "X-Frame-Options is omitted when trusted cross-origin frame ancestors are configured",
+        String(framedRes.headers.get("x-frame-options"))
+      );
+      check(
+        framedRes.headers.get("cross-origin-resource-policy") === "cross-origin" &&
+          framedRes.headers.get("cross-origin-opener-policy") === "same-origin",
+        "Preview mode uses CORP cross-origin and COOP same-origin"
+      );
+
+      // Verify host CSP_HEADER_VALUE env var is also parsed safely
+      delete process.env.ALLOWED_FRAME_ANCESTORS;
+      process.env.CSP_HEADER_VALUE = "frame-ancestors 'self' https://aistudio.google.com https://makersuite.google.com;";
+      const hostFramedApp = express();
+      hostFramedApp.use(createServerApp());
+      hostFramedApp.get("/", (_req, res) => res.send("ok"));
+      const hostFramedServer = http.createServer(hostFramedApp);
+      await new Promise<void>((r) => hostFramedServer.listen(0, "127.0.0.1", r));
+      const hostFramedPort = (hostFramedServer.address() as { port: number }).port;
+      const hostFramedRes = await fetch(`http://127.0.0.1:${hostFramedPort}/`);
+      const hostFramedCsp = hostFramedRes.headers.get("content-security-policy") || "";
+      check(
+        hostFramedCsp.includes("frame-ancestors 'self' https://aistudio.google.com https://makersuite.google.com") &&
+          !hostFramedRes.headers.has("x-frame-options"),
+        "CSP_HEADER_VALUE from hosting platform configures trusted frame-ancestors",
+        hostFramedCsp
+      );
+      hostFramedServer.close();
+
+      // Real Chromium check: allowed frame loads UI even with parent COEP; disallowed frame is blocked
+      const frameCtx = await browser.newContext({ viewport: { width: 1280, height: 860 } });
+      const allowedPage = await frameCtx.newPage();
+      const allowedErrors: string[] = [];
+      allowedPage.on("console", (m) => {
+        if (m.type() === "error") allowedErrors.push(m.text());
+      });
+      allowedPage.on("pageerror", (e) => allowedErrors.push(String(e)));
+      await allowedPage.goto(`${allowedOrigin}/embed.html`, { waitUntil: "networkidle" });
+      const framedHeader = allowedPage.frameLocator("#app").locator("header");
+      await framedHeader.waitFor({ state: "visible", timeout: 10000 });
+      const framedTitle = await framedHeader.textContent();
+      check(
+        Boolean(framedTitle && framedTitle.includes("FormatAI") && allowedErrors.length === 0),
+        "App loads inside allowed preview frame with zero console errors",
+        `title=${framedTitle}, errors=${allowedErrors.join(" | ")}`
+      );
+
+      const blockedPage = await frameCtx.newPage();
+      const blockedConsole: string[] = [];
+      blockedPage.on("console", (m) => {
+        if (m.type() === "error") blockedConsole.push(m.text());
+      });
+      await blockedPage.goto(`${disallowedOrigin}/embed.html`, { waitUntil: "networkidle" });
+      const disallowedChild = blockedPage.frame({ url: framedUrl });
+      const disallowedHasApp = disallowedChild
+        ? (await disallowedChild.locator('textarea[aria-label="Source notes input"]').count()) > 0
+        : false;
+      check(
+        !disallowedHasApp &&
+          blockedConsole.some((msg) => /frame-ancestors|refused to frame|blocked/i.test(msg)),
+        "App is blocked inside disallowed cross-origin iframe by CSP frame-ancestors",
+        `hasApp=${disallowedHasApp}, console=${blockedConsole.join(" | ")}`
+      );
+      await frameCtx.close();
+    } finally {
+      delete process.env.ALLOWED_FRAME_ANCESTORS;
+      delete process.env.CSP_HEADER_VALUE;
+      framedServer.close();
+      allowedFrameServer.close();
+      disallowedFrameServer.close();
+    }
+
+    // 9. Dev CSP & Vite dev middleware mode (even when dist/ exists)
+    const devApp = createServerApp({ isDev: true });
+    const devServer = http.createServer(devApp);
+    const { createServer: createViteServer } = await import("vite");
+    const vite = await createViteServer({
+      server: { middlewareMode: true, ws: { server: devServer } },
+      appType: "spa",
+    });
+    devApp.use(vite.middlewares);
+    await new Promise<void>((r) => devServer.listen(0, "127.0.0.1", r));
+    const devPort = (devServer.address() as { port: number }).port;
+    const devUrl = `http://127.0.0.1:${devPort}/`;
+
+    try {
+      const devRes = await fetch(devUrl);
+      const devCsp = devRes.headers.get("content-security-policy") || "";
+      const devScriptSrc = devCsp.match(/script-src\s+([^;]+)/i)?.[1] ?? "";
+      const devConnectSrc = devCsp.match(/connect-src\s+([^;]+)/i)?.[1] ?? "";
+      check(
+        devScriptSrc.includes("'self'") &&
+          devScriptSrc.includes("'sha256-") &&
+          !devScriptSrc.includes("'unsafe-inline'") &&
+          !devScriptSrc.includes("'unsafe-eval'") &&
+          devConnectSrc.includes("ws:") &&
+          devConnectSrc.includes("wss:"),
+        "Dev CSP allows React refresh preamble hash and HMR websockets without unsafe-inline/unsafe-eval",
+        devCsp
+      );
+
+      const devCtx = await browser.newContext({ viewport: { width: 1280, height: 860 } });
+      const devPage = await devCtx.newPage();
+      const devConsoleErrors: string[] = [];
+      const devPageErrors: string[] = [];
+      const devCspViolations: string[] = [];
+      devPage.on("console", (m) => {
+        if (m.type() === "error") devConsoleErrors.push(m.text());
+      });
+      devPage.on("pageerror", (e) => devPageErrors.push(String(e)));
+      await devPage.addInitScript(() => {
+        window.addEventListener("securitypolicyviolation", (e) => {
+          (window as unknown as { __devCsp?: string[] }).__devCsp =
+            (window as unknown as { __devCsp?: string[] }).__devCsp || [];
+          (window as unknown as { __devCsp: string[] }).__devCsp.push(
+            `${e.violatedDirective}: ${e.blockedURI}`
+          );
+        });
+      });
+      await devPage.goto(devUrl, { waitUntil: "networkidle" });
+      await devPage.waitForSelector('textarea[aria-label="Source notes input"]', { timeout: 10000 });
+      const devViolations = await devPage.evaluate(
+        () => (window as unknown as { __devCsp?: string[] }).__devCsp ?? []
+      );
+      devCspViolations.push(...devViolations);
+      check(
+        devConsoleErrors.length === 0 && devPageErrors.length === 0 && devCspViolations.length === 0,
+        "Vite dev mode renders UI with zero console errors, page errors, and CSP violations",
+        `console=${devConsoleErrors.join(" | ")} page=${devPageErrors.join(" | ")} csp=${devCspViolations.join(" | ")}`
+      );
+      await devCtx.close();
+    } finally {
+      await vite.close();
+      devServer.close();
+    }
   } finally {
     if (prevAi === undefined) delete process.env.AI_ENABLED;
     else process.env.AI_ENABLED = prevAi;
     if (prevExpose === undefined) delete process.env.EXPOSE_PROJECT_FILES;
     else process.env.EXPOSE_PROJECT_FILES = prevExpose;
-    if (prevLegacy === undefined) delete process.env.LEGACY_UI;
-    else process.env.LEGACY_UI = prevLegacy;
+    if (prevCspHeader === undefined) delete process.env.CSP_HEADER_VALUE;
+    else process.env.CSP_HEADER_VALUE = prevCspHeader;
+    if (prevAllowedFrames === undefined) delete process.env.ALLOWED_FRAME_ANCESTORS;
+    else process.env.ALLOWED_FRAME_ANCESTORS = prevAllowedFrames;
 
     await browser.close();
     await closePdfBrowser();

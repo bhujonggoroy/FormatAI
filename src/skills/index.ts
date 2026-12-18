@@ -1,13 +1,11 @@
 export type * from "./types.ts";
 export * from "./registry.ts";
 export * from "./skillRegistry.ts";
-export * from "./mathPipeline.ts";
 export * from "./orchestrator.ts";
 export * from "./pipeline.ts";
 
-// Individual 12 Skill modules
+// Individual Skill modules
 export * from "./math-docx/index.ts";
-export * from "./pandoc-math-docx/index.ts";
 export * from "./stat-notation-docx/index.ts";
 export * from "./scientific-docx/index.ts";
 export * from "./chem-equation-skill/index.ts";

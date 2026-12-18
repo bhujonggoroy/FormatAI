@@ -1,6 +1,5 @@
-import type { Skill, SkillCategory, SkillPriority } from "./types.ts";
+import type { Skill } from "./types.ts";
 import { mathDocxSkill } from "./math-docx/index.ts";
-import { pandocMathDocxSkill } from "./pandoc-math-docx/index.ts";
 import { statNotationSkill } from "./stat-notation-docx/index.ts";
 import { scientificDocxSkill } from "./scientific-docx/index.ts";
 import { chemEquationSkill } from "./chem-equation-skill/index.ts";
@@ -13,12 +12,11 @@ import { algorithmicPseudocodeSkill } from "./algorithmic-pseudocode-skill/index
 import { markdownCleanerTypographySkill } from "./markdown-cleaner-typography-skill/index.ts";
 
 /**
- * The 12 Canonical Document, Math, and Scientific Skill Repositories
+ * The Canonical Document, Math, and Scientific Skill Repositories
  */
 export const ALL_12_SKILLS: Skill[] = [
   // Priority 1: Mathematical / Equation Processing
   mathDocxSkill,
-  pandocMathDocxSkill,
   statNotationSkill,
 
   // Priority 2: Scientific & Chemical Processing

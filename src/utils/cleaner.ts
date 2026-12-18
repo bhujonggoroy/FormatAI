@@ -132,7 +132,11 @@ export function cleanClientSideNotebookLM(
   let buffer = "";
 
   for (let i = 0; i < rawLines.length; i++) {
-    const line = rawLines[i].trim();
+    const rawLine = rawLines[i];
+    const line =
+      preserveText && /^[ \t]+(?:[-*+•⁃◦▪▫–—]|\d+[\.\)])\s+/.test(rawLine)
+        ? rawLine.trimEnd()
+        : rawLine.trim();
     if (!line) {
       if (buffer) {
         mergedLines.push(buffer);
@@ -208,7 +212,8 @@ export function cleanClientSideNotebookLM(
   let i = 0;
 
   while (i < mergedLines.length) {
-    const line = mergedLines[i].trim();
+    const rawMergedLine = mergedLines[i];
+    const line = rawMergedLine.trim();
 
     if (!line) {
       if (!preserveText || (processed.length > 0 && processed[processed.length - 1] !== "")) {
@@ -698,7 +703,11 @@ export function cleanClientSideNotebookLM(
     }
 
     // General math & typography normalization for any other line
-    processed.push(normalizeLineMath(line));
+    const listIndent =
+      preserveText && /^[ \t]+(?:[-*+]|\d+[\.\)])\s+/.test(rawMergedLine)
+        ? rawMergedLine.match(/^([ \t]+)/)?.[1] ?? ""
+        : "";
+    processed.push(listIndent + normalizeLineMath(line));
     i++;
   }
 
@@ -846,7 +855,12 @@ function normalizeLineMath(line: string): string {
   // 8. Common statistical square variables: S^2, s^2
   s = s.replace(/\b([Ss])\^2\b/g, (m) => putWrapped(m));
 
-  // 9. Standard operators: \operatorname{rank}(A), \operatorname{Var}(X), \operatorname{Cov}(X, Y), \operatorname{mode}(X), \operatorname{M.D.}(X)
+  // 9. Matrix Transpose: A^T or A^{\mathsf T} (before operator wrapping so rank(A^T) wraps cleanly)
+  s = s.replace(/\b([A-Z])\s*\^\s*(?:\{\s*(?:\\mathsf\s*\{?\s*T\s*\}?|T|top)\s*\}|T|t)\b/g, (_, mat) =>
+    putWrapped(`${mat}^{\\mathsf T}`)
+  );
+
+  // 10. Standard operators: \operatorname{rank}(A), \operatorname{Var}(X), \operatorname{Cov}(X, Y), \operatorname{mode}(X), \operatorname{M.D.}(X)
   s = s.replace(/(?:\\operatorname\{rank\}|\\text\{rank\}|\brank)\s*\(([A-Za-z0-9_]+)\)/g, (_, arg) =>
     putWrapped(`\\operatorname{rank}(${arg})`)
   );
@@ -861,11 +875,6 @@ function normalizeLineMath(line: string): string {
   );
   s = s.replace(/(?:\\operatorname\{M\.D\.\}|\\text\{M\.D\.\}|\bM\.D\.|\bMD)\s*\(([A-Za-z0-9_]+)\)/gi, (_, arg) =>
     putWrapped(`\\operatorname{M.D.}(${arg})`)
-  );
-
-  // 10. Matrix Transpose: A^T or A^{\mathsf T}
-  s = s.replace(/\b([A-Z])\s*\^\s*(?:\{\s*(?:\\mathsf\s*\{?\s*T\s*\}?|T|top)\s*\}|T|t)\b/g, (_, mat) =>
-    putWrapped(`${mat}^{\\mathsf T}`)
   );
 
   // 11. Convergence in distribution: \overset{d}{\longrightarrow}

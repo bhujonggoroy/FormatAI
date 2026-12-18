@@ -4,7 +4,7 @@ import { pathToFileURL } from "node:url";
 
 const distServer = path.join(process.cwd(), "dist", "server.mjs");
 const hasDist = fs.existsSync(distServer);
-const isProduction = hasDist && process.env.NODE_ENV !== "development";
+const isProduction = process.env.NODE_ENV === "production" && hasDist;
 
 if (isProduction) {
   // Production runtime (Cloud Run / container deployment)
