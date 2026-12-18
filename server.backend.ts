@@ -7,7 +7,7 @@ import path from "path";
 import fs from "fs";
 import compression from "compression";
 import { applyRateLimiting, centralErrorHandler } from "./src/server/middleware/rateLimit.ts";
-import { aiGateMiddleware, createSecurityMiddleware } from "./src/server/middleware/security.ts";
+import { createSecurityMiddleware } from "./src/server/middleware/security.ts";
 import { healthRouter } from "./src/server/routes/health.ts";
 import { createExportV2Router } from "./src/server/routes/exportV2.ts";
 
@@ -73,14 +73,14 @@ export function createServerApp(options: { isDev?: boolean } = {}): express.Expr
     next();
   });
 
-  // Gate AI routes unless AI_ENABLED=true
-  app.use(aiGateMiddleware);
-
   applyRateLimiting(app);
   app.use(express.json({ limit: "10mb" }));
 
   app.use(healthRouter);
   app.use(createExportV2Router());
+  app.use("/api", (_req, res) => {
+    res.status(404).json({ error: "Not found" });
+  });
   app.use(centralErrorHandler);
   return app;
 }

@@ -30,7 +30,7 @@ All document typography, page geometry, colors, and UI palette tokens live in **
 | HTML & CSS shared renderer (XSS-escaped, KaTeX, no raw HTML) | `src/shared/documentHtml.ts` (`renderDocumentBlocks`, `documentCss`) | `DocumentPreview.tsx` (via `SafeHtml.tsx`) and `pdfService.ts` (`buildPrintHtml`) |
 | DOCX & OMML math builder | `src/server/docx/modelToDocx.ts` + `parseLatexToDocxMath` (`docxService.ts`) | `exportV2.ts` |
 | PDF headless Chromium renderer (offline, JS disabled, rate-limited) | `src/server/pdfService.ts` | `exportV2.ts` |
-| Security headers (strict CSP `script-src 'self'`), AI gate | `src/server/middleware/security.ts` | `server.backend.ts` |
+| Security headers (strict CSP `script-src 'self'`) | `src/server/middleware/security.ts` | `server.backend.ts` |
 
 ---
 

@@ -155,21 +155,3 @@ export function createSecurityMiddleware(options: SecurityMiddlewareOptions = {}
   });
 }
 
-/**
- * AI endpoints are paused by default and return 404 unless AI_ENABLED=true.
- */
-export const aiGateMiddleware: express.RequestHandler = (req, res, next) => {
-  const p = req.path;
-  const isAiRoute =
-    p === "/api/ai" ||
-    p.startsWith("/api/ai/") ||
-    p === "/api/polish" ||
-    p === "/api/preview-clean" ||
-    p.startsWith("/api/repair-");
-
-  if (!isAiRoute || process.env.AI_ENABLED === "true") {
-    return next();
-  }
-  res.setHeader("Cache-Control", "no-store");
-  return res.status(404).json({ error: "Not found" });
-};

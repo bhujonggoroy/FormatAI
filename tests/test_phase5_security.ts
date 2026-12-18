@@ -71,11 +71,9 @@ async function main(): Promise<void> {
   );
 
   // 2. Boot hardened server serving dist/ + API routes (standalone strict defaults)
-  const prevAi = process.env.AI_ENABLED;
   const prevExpose = process.env.EXPOSE_PROJECT_FILES;
   const prevCspHeader = process.env.CSP_HEADER_VALUE;
   const prevAllowedFrames = process.env.ALLOWED_FRAME_ANCESTORS;
-  delete process.env.AI_ENABLED;
   delete process.env.EXPOSE_PROJECT_FILES;
   delete process.env.CSP_HEADER_VALUE;
   delete process.env.ALLOWED_FRAME_ANCESTORS;
@@ -152,23 +150,6 @@ async function main(): Promise<void> {
 
     const projectFilesRes = await fetch(`${baseUrl}/api/project-files`);
     check(projectFilesRes.status === 404, "GET /api/project-files returns 404 by default");
-
-    const gatedRoutes: Array<{ method: "GET" | "POST"; path: string; body?: unknown }> = [
-      { method: "GET", path: "/api/ai/config" },
-      { method: "POST", path: "/api/ai/test", body: { providerId: "gemini" } },
-      { method: "POST", path: "/api/polish", body: { text: "hello" } },
-      { method: "POST", path: "/api/preview-clean", body: { text: "hello" } },
-      { method: "POST", path: "/api/repair-block", body: { targetBlock: { rawText: "x" } } },
-      { method: "POST", path: "/api/repair-fragment", body: { targetBlock: { rawText: "x" } } },
-    ];
-    for (const r of gatedRoutes) {
-      const resp = await fetch(`${baseUrl}${r.path}`, {
-        method: r.method,
-        headers: r.body ? { "Content-Type": "application/json" } : undefined,
-        body: r.body ? JSON.stringify(r.body) : undefined,
-      });
-      check(resp.status === 404, `${r.method} ${r.path} returns 404 when AI_ENABLED is unset`, String(resp.status));
-    }
 
     // 5. Validation: 415 / 400 / 413 + No document text/title in logs
     const secretSentinel = "ULTRA_SECRET_SENTINEL_WORD_987654";
@@ -545,8 +526,6 @@ async function main(): Promise<void> {
       devServer.close();
     }
   } finally {
-    if (prevAi === undefined) delete process.env.AI_ENABLED;
-    else process.env.AI_ENABLED = prevAi;
     if (prevExpose === undefined) delete process.env.EXPOSE_PROJECT_FILES;
     else process.env.EXPOSE_PROJECT_FILES = prevExpose;
     if (prevCspHeader === undefined) delete process.env.CSP_HEADER_VALUE;

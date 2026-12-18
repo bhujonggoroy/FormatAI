@@ -15,7 +15,6 @@ import { formatDocument } from "../src/shared/formatDocument.ts";
 import { renderDocumentBlocks } from "../src/shared/documentHtml.ts";
 import { buildDocxFromModel } from "../src/server/docx/modelToDocx.ts";
 import { createServerApp } from "../server.backend.ts";
-import { assertSafeEndpoint } from "../src/server/ai/safeUrl.ts";
 import { parseMarkdown, walk } from "../src/shared/markdown/ast.ts";
 
 process.env.RATE_LIMIT_MAX = process.env.RATE_LIMIT_MAX || "20";
@@ -134,21 +133,6 @@ check(res.status === 200, "e2e /api/v2/export returns 200", String(res.status));
 check(e2e.xml.includes("<m:m>") && /final sentence here/i.test(e2e.text), "e2e export keeps preview markdown intact (matrix + last line)");
 check(!/\*{2}Repeated|\*{3,}/.test(e2e.text), "e2e export has no stray ** markers");
 
-// SSRF assertSafeEndpoint checks
-const throwsSafeEndpoint = (url: string): boolean => {
-  try {
-    assertSafeEndpoint(url);
-    return false;
-  } catch {
-    return true;
-  }
-};
-check(throwsSafeEndpoint("http://169.254.169.254/"), "assertSafeEndpoint rejects http://169.254.169.254/");
-check(throwsSafeEndpoint("https://metadata.google.internal/"), "assertSafeEndpoint rejects https://metadata.google.internal/");
-check(throwsSafeEndpoint("http://localhost:11434"), "assertSafeEndpoint rejects http://localhost:11434");
-check(throwsSafeEndpoint("https://10.0.0.5/"), "assertSafeEndpoint rejects https://10.0.0.5/");
-check(!throwsSafeEndpoint("https://api.openai.com/v1"), "assertSafeEndpoint accepts https://api.openai.com/v1");
-
 // Rate limiting check: 40 rapid POSTs to /api/v2/export must end with a 429
 let hit429 = false;
 let last429Msg = "";
@@ -167,22 +151,6 @@ for (let i = 0; i < 40; i++) {
 }
 check(hit429, "40 rapid POSTs to /api/v2/export end with a 429");
 check(last429Msg === "Too many requests. Please try again later.", "rate limit 429 message matches expectation");
-
-// AI routes return 404 by default when AI_ENABLED is not "true"
-const disabledAiTestRes = await fetch(`http://127.0.0.1:${port}/api/ai/test`, {
-  method: "POST",
-  headers: { "Content-Type": "application/json" },
-  body: JSON.stringify({ providerId: "formatai" }),
-});
-const disabledCleanRes = await fetch(`http://127.0.0.1:${port}/api/preview-clean`, {
-  method: "POST",
-  headers: { "Content-Type": "application/json" },
-  body: JSON.stringify({ text: "hello" }),
-});
-check(
-  disabledAiTestRes.status === 404 && disabledCleanRes.status === 404,
-  "AI routes return 404 by default when AI_ENABLED is unset"
-);
 
 // Route table snapshot verification
 function extractRoutes(app: any): string[] {

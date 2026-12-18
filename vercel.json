@@ -14,14 +14,6 @@
       "destination": "/api/index"
     },
     {
-      "source": "/export",
-      "destination": "/api/index"
-    },
-    {
-      "source": "/convert",
-      "destination": "/api/index"
-    },
-    {
       "source": "/((?!assets|manifest|service-worker|favicon|.*\\..*).*)",
       "destination": "/index.html"
     }

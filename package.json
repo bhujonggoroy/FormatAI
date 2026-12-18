@@ -16,7 +16,6 @@
     "test": "tsx tests/regression.ts && tsx tests/test_phase1_shared_core.ts && tsx tests/test_phase2_export_docx_md.ts && tsx tests/test_phase3_pdf_engine.ts && tsx tests/test_phase4_frontend.ts && tsx tests/test_phase5_security.ts && tsx tests/test_architecture_parity.ts"
   },
   "dependencies": {
-    "@google/genai": "^2.4.0",
     "@tailwindcss/vite": "^4.3.3",
     "@types/katex": "^0.16.8",
     "@vitejs/plugin-react": "^6.1.1",
